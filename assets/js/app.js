@@ -595,16 +595,37 @@
   function transactionsPage(){
     const arr = filteredTxs();
     const mo = months();
+    
+    const typeOptions = [ { value: 'all', label: 'Todos' }, { value: 'income', label: 'Ingresos' }, { value: 'expense', label: 'Gastos' } ];
+    const typeButtons = typeOptions.map(opt => `<button class="${state.filterType===opt.value?'bg-blue-600 text-white shadow-sm':'bg-transparent hover:bg-black/5 dark:hover:bg-white/5'} border-none px-3 rounded-lg w-full text-sm font-semibold transition-all whitespace-nowrap" style="${state.filterType===opt.value?'':'color:var(--foreground)'}" data-tx-filter-type="${opt.value}">${opt.label}</button>`).join('');
+
+    const monthOptions = ['all', ...mo];
+    const monthButtons = monthOptions.map(m => `<button class="${state.filterMonth===m?'bg-blue-600 text-white shadow-sm':'bg-transparent hover:bg-black/5 dark:hover:bg-white/5'} border-none px-3 rounded-lg text-sm font-semibold transition-all whitespace-nowrap" style="${state.filterMonth===m?'':'color:var(--foreground)'}" data-tx-filter-month="${m}">${m==='all'?'Todos':m}</button>`).join('');
+
+    const catSelectOptions = `<option value="all" ${state.filterCategory==='all'?'selected':''}>Todas las categorías</option>${[...new Set(state.txs.map(t=>t.categoria))].sort().map(c=>`<option value="${esc(c)}" ${state.filterCategory===c?'selected':''}>${esc(c)}</option>`).join('')}`;
+
     return `<div class="flex justify-between items-center gap-3 mb-5 flex-wrap">
         <h1 class="text-3xl font-bold tracking-tight m-0">Transacciones</h1>
         <button class="h-10 px-4 rounded-xl font-bold text-sm inline-flex items-center justify-center" style="background:var(--primary);color:var(--primary-foreground)" data-open="tx">+ Nueva</button>
       </div>
       <div class="p-5 rounded-2xl border mb-5" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div><label>Buscar</label><input id="search" placeholder="Descripción..." value="${esc(state.search)}"></div>
-          <div><label>Tipo</label><select id="filterType"><option value="all" ${state.filterType==='all'?'selected':''}>Cualquier tipo</option><option value="income" ${state.filterType==='income'?'selected':''}>Solo ingresos</option><option value="expense" ${state.filterType==='expense'?'selected':''}>Solo gastos</option></select></div>
-          <div><label>Mes</label><select id="filterMonth"><option value="all" ${state.filterMonth==='all'?'selected':''}>Todos los meses</option>${mo.map(m=>`<option value="${m}" ${state.filterMonth===m?'selected':''}>${m}</option>`).join('')}</select></div>
-          <div><label>Categoría</label><select id="filterCategory"><option value="all" ${state.filterCategory==='all'?'selected':''}>Todas las categorías</option>${[...new Set(state.txs.map(t=>t.categoria))].sort().map(c=>`<option value="${esc(c)}" ${state.filterCategory===c?'selected':''}>${esc(c)}</option>`).join('')}</select></div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-end">
+          <div class="w-full min-w-0">
+            <label>Buscar</label>
+            <input id="search" placeholder="Descripción..." value="${esc(state.search)}">
+          </div>
+          <div class="w-full min-w-0">
+            <label>Tipo</label>
+            <div class="flex flex-auto justify-evenly border rounded-xl w-full p-1 gap-1 overflow-x-auto" style="border-color:var(--border);background:var(--card2);height:42px">${typeButtons}</div>
+          </div>
+          <div class="w-full min-w-0">
+            <label>Mes</label>
+            <div class="flex flex-auto justify-start border rounded-xl w-full p-1 gap-1 overflow-x-auto" style="border-color:var(--border);background:var(--card2);height:42px">${monthButtons}</div>
+          </div>
+          <div class="w-full min-w-0">
+            <label>Categoría</label>
+            <select id="filterCategory" class="w-full border rounded-xl px-3 outline-none" style="border-color:var(--border);background:var(--card2);height:42px;color:var(--foreground)">${catSelectOptions}</select>
+          </div>
         </div>
       </div>
       <div class="overflow-x-auto rounded-xl border" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
@@ -657,14 +678,32 @@
   }
   function cardDebtSummaryPanel(){ return ''; }
   function cardDebtFilterPanel(arr){
-    const cardOpts = [`<option value="all" ${state.cardDebtFilter==='all'?'selected':''}>Todas las tarjetas</option>`];
-    state.creditCards.forEach(c => cardOpts.push(`<option value="${c.id}" ${String(state.cardDebtFilter)===String(c.id)?'selected':''}>${esc(creditCardLabel(c))}</option>`));
-    if (manualCardDebtItems().length) cardOpts.push(`<option value="manual" ${state.cardDebtFilter==='manual'?'selected':''}>Sin tarjeta asignada</option>`);
+    const cardFilterButtons = [];
+    cardFilterButtons.push(`<button class="${state.cardDebtFilter==='all'?'bg-blue-600 text-white shadow-sm':'bg-transparent hover:bg-black/5 dark:hover:bg-white/5'} border-none px-3 rounded-lg text-sm font-semibold transition-all whitespace-nowrap" style="${state.cardDebtFilter==='all'?'':'color:var(--foreground)'}" data-card-debt-filter="all">Todas</button>`);
+    state.creditCards.forEach(c => {
+      cardFilterButtons.push(`<button class="${String(state.cardDebtFilter)===String(c.id)?'bg-blue-600 text-white shadow-sm':'bg-transparent hover:bg-black/5 dark:hover:bg-white/5'} border-none px-3 rounded-lg text-sm font-semibold transition-all whitespace-nowrap" style="${String(state.cardDebtFilter)===String(c.id)?'':'color:var(--foreground)'}" data-card-debt-filter="${c.id}">${esc(c.nombre)}</button>`);
+    });
+    if (manualCardDebtItems().length) {
+      cardFilterButtons.push(`<button class="${state.cardDebtFilter==='manual'?'bg-blue-600 text-white shadow-sm':'bg-transparent hover:bg-black/5 dark:hover:bg-white/5'} border-none px-3 rounded-lg text-sm font-semibold transition-all whitespace-nowrap" style="${state.cardDebtFilter==='manual'?'':'color:var(--foreground)'}" data-card-debt-filter="manual">Sin asignar</button>`);
+    }
+
+    const statusOptions = [ { value: 'all', label: 'Todos' }, { value: 'pending', label: 'Pendiente' }, { value: 'next_month', label: 'Próx. mes' }, { value: 'overdue', label: 'Vencido' }, { value: 'paid', label: 'Pagado' } ];
+    const statusFilterButtons = statusOptions.map(opt => `<button class="${state.cardDebtStatusFilter===opt.value?'bg-blue-600 text-white shadow-sm':'bg-transparent hover:bg-black/5 dark:hover:bg-white/5'} border-none px-2 rounded-lg w-full text-sm font-semibold transition-all" style="${state.cardDebtStatusFilter===opt.value?'':'color:var(--foreground)'}" data-card-debt-status-filter="${opt.value}">${esc(opt.label)}</button>`).join('');
 
     return `<div class="p-5 rounded-2xl border mb-4" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div><label>Tarjeta asociada</label><select id="cardDebtFilter">${cardOpts.join('')}</select></div>
-        <div><label>Estado</label><select id="cardDebtStatusFilter"><option value="all" ${state.cardDebtStatusFilter==='all'?'selected':''}>Todos los estados</option><option value="pending" ${state.cardDebtStatusFilter==='pending'?'selected':''}>Pendiente</option><option value="next_month" ${state.cardDebtStatusFilter==='next_month'?'selected':''}>Vence próximo mes</option><option value="overdue" ${state.cardDebtStatusFilter==='overdue'?'selected':''}>Vencido</option><option value="paid" ${state.cardDebtStatusFilter==='paid'?'selected':''}>Pagado completo</option></select></div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+        <div class="w-full">
+            <label>Tarjeta asociada</label>
+            <div class="flex flex-auto justify-start border rounded-xl w-full p-1 gap-1 overflow-x-auto" style="border-color:var(--border);background:var(--card2);height:42px">
+                ${cardFilterButtons.join('')}
+            </div>
+        </div>
+        <div class="w-full">
+            <label>Estado</label>
+            <div class="flex flex-auto justify-evenly border rounded-xl w-full p-1 gap-1" style="border-color:var(--border);background:var(--card2);height:42px">
+                ${statusFilterButtons}
+            </div>
+        </div>
       </div>
     </div>`;
   }
@@ -672,10 +711,31 @@
 
   /* === Recurring page === */
   function recurrentFilterPanel(arr){
-    return `<div class="p-5 rounded-2xl border mb-4" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)"><div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-      <div><label>Filtrar por tipo</label><select id="recurrentKindFilter"><option value="all" ${state.recurrentKindFilter==='all'?'selected':''}>Todos</option><option value="creditcard" ${state.recurrentKindFilter==='creditcard'?'selected':''}>Tarjetas</option><option value="loan" ${state.recurrentKindFilter==='loan'?'selected':''}>Bancos / préstamos</option><option value="subscription" ${state.recurrentKindFilter==='subscription'?'selected':''}>Pagos fijos</option></select></div>
-      <div><label>Detalle</label><select id="recurrentEntityFilter">${recurrentDetailOptions(state.recurrentKindFilter || 'all')}</select></div>
-    </div></div>`;
+    return `<div class="p-5 rounded-2xl border mb-4" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+        <div class="w-full">
+            <label>Filtrar por tipo</label>
+            <div class="flex flex-auto justify-evenly border rounded-xl w-full p-1 gap-1" style="border-color:var(--border);background:var(--card2);height:42px">
+                <button class="${state.recurrentKindFilter==='all'?'bg-blue-600 text-white shadow-sm':'bg-transparent hover:bg-black/5 dark:hover:bg-white/5'} border-none px-2 rounded-lg w-full text-sm font-semibold transition-all" style="${state.recurrentKindFilter==='all'?'':'color:var(--foreground)'}" data-rec-kind="all">
+                    Todos
+                </button>
+                <button class="${state.recurrentKindFilter==='creditcard'?'bg-blue-600 text-white shadow-sm':'bg-transparent hover:bg-black/5 dark:hover:bg-white/5'} border-none px-2 rounded-lg w-full text-sm font-semibold transition-all" style="${state.recurrentKindFilter==='creditcard'?'':'color:var(--foreground)'}" data-rec-kind="creditcard">
+                    Tarjetas
+                </button>
+                <button class="${state.recurrentKindFilter==='loan'?'bg-blue-600 text-white shadow-sm':'bg-transparent hover:bg-black/5 dark:hover:bg-white/5'} border-none px-2 rounded-lg w-full text-sm font-semibold transition-all" style="${state.recurrentKindFilter==='loan'?'':'color:var(--foreground)'}" data-rec-kind="loan">
+                    Bancos
+                </button>
+                <button class="${state.recurrentKindFilter==='subscription'?'bg-blue-600 text-white shadow-sm':'bg-transparent hover:bg-black/5 dark:hover:bg-white/5'} border-none px-2 rounded-lg w-full text-sm font-semibold transition-all" style="${state.recurrentKindFilter==='subscription'?'':'color:var(--foreground)'}" data-rec-kind="subscription">
+                    Fijos
+                </button>
+            </div>
+        </div>
+        <div class="w-full">
+            <label>Detalle</label>
+            <select id="recurrentEntityFilter">${recurrentDetailOptions(state.recurrentKindFilter || 'all')}</select>
+        </div>
+      </div>
+    </div>`;
   }
   function recurrentDetailOptions(kind){
     if(kind==='creditcard'){ const opts=[`<option value="all" ${state.recurrentEntityFilter==='all'?'selected':''}>Todas las tarjetas</option>`]; state.creditCards.forEach(c=>opts.push(`<option value="${c.id}" ${String(state.recurrentEntityFilter)===String(c.id)?'selected':''}>${esc(creditCardLabel(c))}</option>`)); if(manualCardDebtItems().length) opts.push(`<option value="manual" ${state.recurrentEntityFilter==='manual'?'selected':''}>Sin tarjeta asignada</option>`); return opts.join(''); }
@@ -882,8 +942,8 @@
     $$('#reloadData').forEach(btn=>btn?.addEventListener('click',async()=>{await loadAll();render();toast('Datos recargados');}));
     $$('[data-open]').forEach(b=>b.onclick=()=>openModal(b.dataset.open));
     $('#search')?.addEventListener('input',e=>{state.search=e.target.value; render();});
-    $('#filterMonth')?.addEventListener('change',e=>{state.filterMonth=e.target.value; render();});
-    $('#filterType')?.addEventListener('change',e=>{state.filterType=e.target.value; render();});
+    $$('[data-tx-filter-type]').forEach(b=>b.onclick=()=>{ state.filterType=b.dataset.txFilterType; render(); });
+    $$('[data-tx-filter-month]').forEach(b=>b.onclick=()=>{ state.filterMonth=b.dataset.txFilterMonth; render(); });
     $('#filterCategory')?.addEventListener('change',e=>{state.filterCategory=e.target.value; render();});
     $$('[data-edit-tx]').forEach(b=>b.onclick=()=>openTxModal(state.txs.find(x=>x.id==b.dataset.editTx)));
     $$('[data-del-tx]').forEach(b=>b.onclick=()=>del('transactions.php', b.dataset.delTx));
@@ -891,9 +951,9 @@
     $$('[data-edit-rec]').forEach(b=>b.onclick=()=>openRecModal(state.recs.find(x=>x.id==b.dataset.editRec)));
     $$('[data-edit-credit-card]').forEach(b=>b.onclick=()=>openCreditCardModal(state.creditCards.find(x=>x.id==b.dataset.editCreditCard)));
     $$('[data-del-credit-card]').forEach(b=>b.onclick=()=>del('credit_cards.php', b.dataset.delCreditCard));
-    $('#cardDebtFilter')?.addEventListener('change', e=>{ state.cardDebtFilter=e.target.value; render(); });
-    $('#cardDebtStatusFilter')?.addEventListener('change', e=>{ state.cardDebtStatusFilter=e.target.value; render(); });
-    $('#recurrentKindFilter')?.addEventListener('change', e=>{ state.recurrentKindFilter=e.target.value; state.recurrentEntityFilter='all'; render(); });
+    $$('[data-card-debt-filter]').forEach(b=>b.onclick=()=>{ state.cardDebtFilter=b.dataset.cardDebtFilter; render(); });
+    $$('[data-card-debt-status-filter]').forEach(b=>b.onclick=()=>{ state.cardDebtStatusFilter=b.dataset.cardDebtStatusFilter; render(); });
+    $$('[data-rec-kind]').forEach(b=>b.onclick=()=>{ state.recurrentKindFilter=b.dataset.recKind; state.recurrentEntityFilter='all'; render(); });
     $('#recurrentEntityFilter')?.addEventListener('change', e=>{ state.recurrentEntityFilter=e.target.value; render(); });
     $$('[data-del-rec]').forEach(b=>b.onclick=()=>del('recurring.php', b.dataset.delRec));
     $$('[data-pay-rec]').forEach(b=>b.onclick=()=>payRec(b.dataset.payRec));
