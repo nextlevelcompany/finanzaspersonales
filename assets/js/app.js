@@ -677,13 +677,39 @@
 
   /* === Credit cards panel === */
   function creditCardsPanel(){
-    return `<div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-4 cards-responsive">
-      ${state.creditCards.map(c=>`<div class="p-5 rounded-2xl border" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow);border-left:4px solid ${esc(c.color||'#2F6BFF')}">
-        <div class="flex justify-between items-start gap-2 mb-3"><b class="text-sm">${esc(creditCardLabel(c))}</b></div>
-        <div class="text-xs" style="color:var(--muted-foreground)">Día pago: ${c.dia_pago} · Límite: ${fmt(c.limite_credito)}</div>
-        <div class="flex gap-1.5 mt-3"><button class="h-7 px-2 text-xs rounded-lg border font-bold" style="border-color:var(--border);background:var(--card);color:var(--foreground)" data-edit-credit-card="${c.id}">Editar</button><button class="h-7 px-2 text-xs rounded-lg border font-bold text-red-400" style="border-color:rgba(239,68,68,.25);background:rgba(239,68,68,.1)" data-del-credit-card="${c.id}">Eliminar</button></div>
-      </div>`).join('')}
-    </div>`;
+    let cardsHtml = '';
+    state.creditCards.forEach(c => {
+      const color = c.color || '#2F6BFF';
+      const banco = esc(c.banco_nombre || 'Banco');
+      const ultimos4 = esc(c.ultimos4 || 'XXXX');
+      const nombre = esc(c.nombre);
+      const diaPago = c.dia_pago;
+      const limite = fmt(c.limite_credito);
+
+      cardsHtml += '<div class="flex flex-col gap-2">';
+      cardsHtml +=   '<div class="relative w-full aspect-[1.58] rounded-xl p-4 text-white shadow-md flex flex-col justify-between overflow-hidden transition-transform hover:-translate-y-1 cursor-default" style="background: linear-gradient(135deg, ' + color + ' 0%, rgba(0,0,0,0.7) 160%)">';
+      cardsHtml +=     '<div class="absolute inset-0 bg-gradient-to-tr from-white/10 to-transparent pointer-events-none"></div>';
+      cardsHtml +=     '<div class="flex justify-between items-start relative z-10">';
+      cardsHtml +=       '<div class="text-xs font-bold tracking-widest uppercase opacity-90 truncate pr-2">' + banco + '</div>';
+      cardsHtml +=       '<div class="text-xs font-black italic tracking-wider opacity-80">CREDIT</div>';
+      cardsHtml +=     '</div>';
+      cardsHtml +=     '<div class="w-8 h-5 rounded bg-gradient-to-br from-yellow-200 to-yellow-500 opacity-90 shadow-sm relative z-10"></div>';
+      cardsHtml +=     '<div class="text-lg sm:text-xl font-bold tracking-[0.12em] opacity-90 relative z-10" style="font-family: monospace;">**** **** **** ' + ultimos4 + '</div>';
+      cardsHtml +=     '<div class="flex justify-between items-end w-full relative z-10 mt-1">';
+      cardsHtml +=       '<div class="flex flex-col min-w-0 flex-1 pr-2"><span class="text-[8px] uppercase tracking-widest opacity-70 font-semibold mb-0.5">Titular</span><span class="whitespace-nowrap text-xs font-semibold tracking-widest truncate uppercase">' + nombre + '</span></div>';
+      cardsHtml +=       '<div class="flex gap-3 shrink-0 text-right">';
+      cardsHtml +=         '<div class="flex flex-col"><span class="text-[8px] uppercase tracking-widest opacity-70 font-semibold mb-0.5">Día</span><span class="whitespace-nowrap text-xs font-semibold tracking-widest">' + diaPago + '</span></div>';
+      cardsHtml +=         '<div class="flex flex-col"><span class="text-[8px] uppercase tracking-widest opacity-70 font-semibold mb-0.5">Límite</span><span class="whitespace-nowrap text-xs font-semibold tracking-widest">' + limite + '</span></div>';
+      cardsHtml +=       '</div>';
+      cardsHtml +=     '</div>';
+      cardsHtml +=   '</div>';
+      cardsHtml +=   '<div class="flex gap-1.5 px-0.5">';
+      cardsHtml +=     '<button class="flex-1 h-8 px-2 text-[11px] rounded-lg border font-bold transition-all hover:bg-black/5 dark:hover:bg-white/5" style="border-color:var(--border);background:var(--card);color:var(--foreground)" data-edit-credit-card="' + c.id + '">Editar</button>';
+      cardsHtml +=     '<button class="w-8 h-8 rounded-lg border grid place-items-center transition-all hover:bg-red-500/10 text-red-500" style="border-color:rgba(239,68,68,.25);background:rgba(239,68,68,.1)" data-del-credit-card="' + c.id + '" title="Eliminar"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg></button>';
+      cardsHtml +=   '</div>';
+      cardsHtml += '</div>';
+    });
+    return '<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 mb-6 cards-responsive">' + cardsHtml + '</div>';
   }
   function cardDebtSummaryPanel(){ return ''; }
   function cardDebtFilterPanel(arr){
@@ -1060,12 +1086,11 @@
 
   /* === Credit Card Modal === */
   function openCreditCardModal(card=null){
-    const colors = ['#2F6BFF','#21A67A','#E24A5A','#F2A81D','#7C5CFF','#00A6A6','#64748B'];
     const m=modal(`<div class="flex justify-between items-center mb-4"><h3 class="m-0">${card?'Editar':'Nueva'} tarjeta de crédito</h3><button class="w-8 h-8 rounded-xl border grid place-items-center" style="border-color:var(--border);background:var(--card)" data-close>×</button></div><form id="creditCardForm" class="grid gap-3">
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3"><div><label>Nombre</label><input name="nombre" required maxlength="120" value="${esc(card?.nombre||'')}" placeholder="Ej: Visa BCP"></div><div><label>Banco</label><input name="banco_nombre" maxlength="120" value="${esc(card?.banco_nombre||'')}" placeholder="Ej: BCP, BBVA"></div></div>
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-3"><div><label>Últimos 4</label><input name="ultimos4" inputmode="numeric" maxlength="4" value="${esc(card?.ultimos4||'')}" placeholder="1234"></div><div><label>Día pago</label><input name="dia_pago" type="number" min="1" max="28" value="${esc(card?.dia_pago||'15')}"></div><div><label>Límite</label><input name="limite_credito" type="number" step="0.01" min="0" value="${esc(card?.limite_credito||'')}"></div></div>
-      <div><label>Color</label><select name="color">${colors.map(c=>`<option value="${c}" ${card?.color===c?'selected':''}>${c}</option>`).join('')}</select></div>
-      <button class="h-10 rounded-xl font-bold" style="background:var(--primary);color:var(--primary-foreground)" type="submit">${card?'Guardar':'Crear tarjeta'}</button></form>`);
+      <div><label>Color de tarjeta</label><input type="color" name="color" value="${esc(card?.color||'#2F6BFF')}" class="w-full h-10 p-1 rounded-lg cursor-pointer" style="background:var(--card);border:1px solid var(--input)"></div>
+      <button class="h-10 rounded-xl font-bold mt-2" style="background:var(--primary);color:var(--primary-foreground)" type="submit">${card?'Guardar':'Crear tarjeta'}</button></form>`);
     $('[data-close]',m).onclick=closeModal;
     $('#creditCardForm',m).onsubmit=async(e)=>{ e.preventDefault(); const fd=Object.fromEntries(new FormData(e.target).entries()); fd.limite_credito=fd.limite_credito===''?0:Number(fd.limite_credito); fd.dia_pago=fd.dia_pago===''?15:Number(fd.dia_pago); try{ const btn=e.target.querySelector('button[type=submit]'); await withLoading(btn,async()=>{ await api(`credit_cards.php${card?'?id='+card.id:''}`,{method:card?'PUT':'POST',body:JSON.stringify(fd)}); closeModal(); await loadAll(); render(); toast('Tarjeta guardada'); }); }catch(err){toast(err.message,'danger');} };
   }

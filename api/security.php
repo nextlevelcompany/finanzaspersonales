@@ -123,7 +123,13 @@ function require_same_origin(): void {
         if ($url === '') return null;
         $parsed = parse_url($url);
         if (!$parsed || empty($parsed['host'])) return false;
-        return strcasecmp($parsed['host'], $host) === 0;
+
+        $reqHost = explode(':', $parsed['host'])[0];
+        $srvHost = explode(':', $host)[0];
+        if ($reqHost === '127.0.0.1') $reqHost = 'localhost';
+        if ($srvHost === '127.0.0.1') $srvHost = 'localhost';
+        
+        return strcasecmp($reqHost, $srvHost) === 0;
     };
 
     $originOk = $check($origin);
