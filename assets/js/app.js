@@ -27,7 +27,7 @@
   const CHART_COLORS = ['#2F6BFF','#21A67A','#E24A5A','#F2A81D','#7C5CFF','#00A6A6','#C45A9A','#64748B'];
   const ml = (v) => { const d=parseLocal(v); return `${MOS[d.getMonth()]} ${d.getFullYear()}`; };
   const ym = (v) => { const d=parseLocal(v); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; };
-  let state = { user:null, csrf:'', page:'dashboard', dashboardTab:'overview', theme:localStorage.getItem('fp_theme')||'dark', sidebarCollapsed:localStorage.getItem('levelup_sidebar')==='1', txs:[], cats:[], recs:[], banks:[], creditCards:[], loading:false, filterType:'all', filterMonth:'all', filterCategory:'all', cardDebtFilter:'all', cardDebtStatusFilter:'all', recurrentKindFilter:'all', recurrentEntityFilter:'all', search:'' };
+  let state = { mobileMenuOpen:false, user:null, csrf:'', page:'dashboard', dashboardTab:'overview', theme:localStorage.getItem('fp_theme')||'dark', sidebarCollapsed:localStorage.getItem('levelup_sidebar')==='1', txs:[], cats:[], recs:[], banks:[], creditCards:[], loading:false, filterType:'all', filterMonth:'all', filterCategory:'all', cardDebtFilter:'all', cardDebtStatusFilter:'all', recurrentKindFilter:'all', recurrentEntityFilter:'all', search:'' };
   document.documentElement.dataset.theme = state.theme;
 
   async function api(path, opts={}) {
@@ -229,52 +229,59 @@
   /* === App Shell === */
   function appShell(){
     const initials = String(state.user.nombre || 'U').trim().split(/\s+/).map(x=>x[0]).join('').slice(0,2).toUpperCase();
+    const collapsed = state.sidebarCollapsed && window.innerWidth > 900;
     return `<div class="min-h-screen" style="background:var(--background)">
-      ${state.mobileMenuOpen?'<div class="mobileBackdrop" id="mobileBackdrop"></div>':''}
-      <aside class="fixed left-0 top-0 bottom-0 h-screen flex flex-col overflow-hidden border-r z-50 sidebar-transition ${state.mobileMenuOpen?'mobile-open':''}" style="width:${state.sidebarCollapsed?'78px':'250px'};min-width:${state.sidebarCollapsed?'78px':'250px'};max-width:${state.sidebarCollapsed?'78px':'250px'};background:var(--card);border-color:var(--border)">
-        <div class="h-[78px] px-4 pt-4 pb-3 flex items-start gap-2.5 shrink-0 ${state.sidebarCollapsed?'justify-center px-0':''}">
+      <div class="mobileBackdrop" id="mobileBackdrop" style="${state.mobileMenuOpen?'':'display:none'}"></div>
+      <aside class="sidebar-mobile fixed left-0 top-0 bottom-0 h-screen flex flex-col overflow-hidden border-r sidebar-transition ${state.mobileMenuOpen?'mobile-open':''}" style="z-index:1000;width:${collapsed?'78px':'250px'};min-width:${collapsed?'78px':'250px'};max-width:${collapsed?'78px':'250px'};background:var(--card);border-color:var(--border)">
+        <div class="h-[78px] px-4 pt-4 pb-3 flex items-start gap-2.5 shrink-0 ${collapsed?'justify-center px-0':''}">
           <button class="w-9 h-9 min-w-[36px] rounded-xl bg-white border grid place-items-center overflow-hidden p-1 cursor-pointer shrink-0" style="border-color:var(--line)" data-page="dashboard" type="button" title="Ir al inicio"><img src="./assets/levelup-logo.png" alt="LevelUp Finance" class="w-full h-full object-contain"></button>
-          ${state.sidebarCollapsed?'':`<div class="min-w-0 flex-1 pt-px"><b class="block text-sm leading-tight font-bold tracking-tight whitespace-nowrap overflow-hidden text-ellipsis" style="letter-spacing:-.04em">LevelUp Finance</b><span class="block mt-0.5 text-xs leading-tight whitespace-nowrap overflow-hidden text-ellipsis" style="color:var(--foreground)">Finanzas personales</span></div><button class="w-5 h-5 ml-auto mt-px border-0 bg-transparent grid place-items-center rounded-lg text-sm hover:bg-slate-100" id="collapseBtn" title="Colapsar menú" style="color:var(--foreground)">${state.sidebarCollapsed?'›':'⌄'}</button>`}
+          ${collapsed?'':`<div class="min-w-0 flex-1 pt-px"><b class="block text-sm leading-tight font-bold tracking-tight whitespace-nowrap overflow-hidden text-ellipsis" style="letter-spacing:-.04em">LevelUp Finance</b><span class="block mt-0.5 text-xs leading-tight whitespace-nowrap overflow-hidden text-ellipsis" style="color:var(--foreground)">Finanzas personales</span></div><button class="w-5 h-5 ml-auto mt-px border-0 bg-transparent grid place-items-center rounded-lg text-sm hover:bg-slate-100" id="collapseBtn" title="Colapsar menú" style="color:var(--foreground)">${collapsed?'›':'⌄'}</button>`}
         </div>
-        <nav class="flex-1 ${state.sidebarCollapsed?'px-3 items-center gap-1.5':'px-3.5 pb-4'} flex flex-col overflow-y-auto overflow-x-hidden">
-          ${state.sidebarCollapsed?'':`<div class="mx-2.5 mt-3.5 mb-2 text-xs font-medium" style="color:var(--muted-foreground)">General</div>`}
+        <nav class="flex-1 ${collapsed?'px-3 items-center gap-1.5':'px-3.5 pb-4'} flex flex-col overflow-y-auto overflow-x-hidden">
+          ${collapsed?'':`<div class="mx-2.5 mt-3.5 mb-2 text-xs font-medium" style="color:var(--muted-foreground)">General</div>`}
           ${navBtn('dashboard','Dashboard','dashboard')}
           ${navBtn('transactions','Transacciones','tasks')}
           ${navBtn('recurring','Recurrentes','apps')}
           ${navBtn('creditcard','Tarjeta','credit')}
-          ${state.sidebarCollapsed?'':`<div class="mx-2.5 mt-3.5 mb-2 text-xs font-medium" style="color:var(--muted-foreground)">Pages</div>`}
+          ${collapsed?'':`<div class="mx-2.5 mt-3.5 mb-2 text-xs font-medium" style="color:var(--muted-foreground)">Pages</div>`}
           ${navBtn('categories','Categorías','users')}
           ${navStatic('Cuenta','shield')}
           ${navStatic('Errores','bug')}
-          ${state.sidebarCollapsed?'':`<div class="mx-2.5 mt-3.5 mb-2 text-xs font-medium" style="color:var(--muted-foreground)">Other</div>`}
+          ${collapsed?'':`<div class="mx-2.5 mt-3.5 mb-2 text-xs font-medium" style="color:var(--muted-foreground)">Other</div>`}
           ${navBtn('settings','Ajustes','settings')}
           ${navStatic('Help Center','help')}
         </nav>
-        ${state.sidebarCollapsed?'':`<div class="h-16 px-3.5 border-t flex items-center gap-2 shrink-0" style="background:var(--card);border-color:var(--border)">
+        ${collapsed?'':`<div class="h-16 px-3.5 border-t flex items-center gap-2 shrink-0" style="background:var(--card);border-color:var(--border)">
           <span class="w-8 h-8 rounded-full grid place-items-center font-extrabold text-xs shrink-0" style="background:var(--muted);color:var(--foreground)">${esc(initials)}</span>
           <div class="min-w-0 flex-1 leading-tight"><b class="block text-xs whitespace-nowrap overflow-hidden text-ellipsis">${esc(state.user.nombre)}</b><span class="block mt-0.5 text-[10px] whitespace-nowrap overflow-hidden text-ellipsis" style="color:var(--muted-foreground)">${esc(state.user.email)}</span></div>
           <button class="h-7 px-2 text-[10px] rounded-lg border font-bold" style="background:var(--card);color:var(--foreground);border-color:var(--border)" id="logoutBtn">Salir</button>
         </div>`}
       </aside>
-      <section class="min-h-screen main-transition" style="margin-left:${state.sidebarCollapsed?'78px':'250px'}">
-        <header class="sticky top-0 z-40 h-16 min-h-[64px] px-5 flex items-center gap-4 overflow-hidden border-b" style="background:var(--card);border-color:var(--border)">
-          <button class="w-8 h-8 min-w-[34px] rounded-lg border grid place-items-center p-0" style="background:var(--card);color:var(--foreground);border-color:var(--border);box-shadow:0 2px 10px rgba(15,23,42,.05)" id="collapseBtnTop" title="Abrir menú">${iconSvg('panel')}</button>
-          <span class="w-px h-6 block" style="background:var(--border)"></span>
-          <button class="mobileMenuIconBtn place-items-center w-10 h-10 min-w-[42px] rounded-xl border-0 p-0" style="border:1px solid var(--line);background:var(--card);color:var(--fg)" id="collapseBtnMobileAlt" type="button" title="Abrir menú"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></svg></button>
-          <button class="mobileTopLogo place-items-center w-10 h-10 min-w-[42px] rounded-xl border-0 bg-transparent p-1" data-page="dashboard" type="button" title="Ir al inicio"><img src="./assets/levelup-logo.png" alt="LevelUp Finance" class="w-full h-full object-contain"></button>
-          <nav class="flex items-center gap-7 min-w-max" style="color:var(--muted-foreground)">
-            <button class="border-0 bg-transparent text-base font-medium tracking-tight py-1.5 whitespace-nowrap ${state.page==='dashboard'?'font-semibold':''}" style="color:${state.page==='dashboard'?'var(--foreground)':'inherit'}" data-page="dashboard">Overview</button>
-            <button class="border-0 bg-transparent text-base font-medium tracking-tight py-1.5 whitespace-nowrap ${state.page==='transactions'?'font-semibold':''}" style="color:${state.page==='transactions'?'var(--foreground)':'inherit'}" data-page="transactions">Transacciones</button>
-            <button class="border-0 bg-transparent text-base font-medium tracking-tight py-1.5 whitespace-nowrap ${state.page==='recurring'||state.page==='creditcard'?'font-semibold':''}" style="color:${state.page==='recurring'||state.page==='creditcard'?'var(--foreground)':'inherit'}" data-page="recurring">Recurrentes</button>
-          </nav>
-          <div class="flex-1"></div>
-          <div class="h-8 min-w-[190px] max-w-[250px] border rounded-lg flex items-center gap-2 px-2.5 text-xs" style="border-color:var(--border);background:var(--card);color:var(--muted-foreground)"><span>⌕</span><input class="min-w-0 h-auto border-0 bg-transparent p-0 shadow-none focus:shadow-none" placeholder="Search" aria-label="Buscar"><span class="ml-auto border rounded px-1.5 py-0.5 text-[10px] whitespace-nowrap" style="border-color:var(--border);background:var(--muted);color:var(--muted-foreground)">⌘ K</span></div>
-          <div class="flex items-center gap-2 min-w-max">
-            <button class="w-8 h-8 rounded-full border grid place-items-center transition-all hover:-translate-y-px min-w-[34px]" style="background:var(--card);border-color:var(--border);color:var(--foreground)" id="themeBtn" type="button" title="Cambiar tema">${state.theme==='dark'?'☾':'☼'}</button>
-            <button class="w-8 h-8 rounded-full border grid place-items-center transition-all hover:-translate-y-px min-w-[34px]" style="background:var(--card);border-color:var(--border);color:var(--foreground)" id="reloadData" type="button" title="Recargar">↻</button>
-            <button class="w-8 h-8 rounded-full border grid place-items-center min-w-[34px]" style="background:var(--card);border-color:var(--border);color:var(--foreground)" type="button" title="Notificaciones">♧</button>
-            <div class="h-8 flex items-center gap-2 font-bold max-w-[260px] overflow-hidden text-sm"><span class="w-8 h-8 rounded-full grid place-items-center font-extrabold text-xs" style="background:var(--muted);color:var(--foreground)">${esc(initials)}</span><span class="whitespace-nowrap overflow-hidden text-ellipsis">${esc(state.user.nombre)}</span></div>
-            <button class="hidden h-8 px-3 text-sm rounded-lg border font-bold items-center justify-center" style="background:var(--card);color:var(--foreground);border-color:var(--border)" id="logoutBtn2">Salir</button>
+      <section class="min-h-screen main-transition" style="margin-left:${collapsed?'78px':'250px'}">
+        <header class="sticky top-0 z-40 px-5 flex items-center gap-4 overflow-hidden border-b topbar-mobile" style="background:var(--card);border-color:var(--border)">
+          <button class="w-8 h-8 min-w-[34px] rounded-lg border hidden lg:grid place-items-center p-0" style="background:var(--card);color:var(--foreground);border-color:var(--border);box-shadow:0 2px 10px rgba(15,23,42,.05);grid-area:panel" id="collapseBtnTop" title="Abrir menú">${iconSvg('panel')}</button>
+          <span class="w-px h-6 hidden lg:block" style="background:var(--border);grid-area:div"></span>
+          <button class="mobileMenuIconBtn place-items-center w-10 h-10 min-w-[42px] rounded-xl border-0 p-0" style="border:1px solid var(--line);background:var(--card);color:var(--fg);grid-area:menu" id="collapseBtnMobileAlt" type="button" title="Abrir menú"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></svg></button>
+          <button class="mobileTopLogo place-items-center w-10 h-10 min-w-[42px] rounded-xl border-0 bg-transparent p-1" style="grid-area:logo" data-page="dashboard" type="button" title="Ir al inicio"><img src="./assets/levelup-logo.png" alt="LevelUp Finance" class="w-full h-full object-contain"></button>
+          <div class="topTabs-area">
+            <nav class="flex items-center gap-7 min-w-max" style="color:var(--muted-foreground)">
+              <button class="border-0 bg-transparent text-base font-medium tracking-tight py-1.5 whitespace-nowrap ${state.page==='dashboard'?'font-semibold':''}" style="color:${state.page==='dashboard'?'var(--foreground)':'inherit'}" data-page="dashboard">Overview</button>
+              <button class="border-0 bg-transparent text-base font-medium tracking-tight py-1.5 whitespace-nowrap ${state.page==='transactions'?'font-semibold':''}" style="color:${state.page==='transactions'?'var(--foreground)':'inherit'}" data-page="transactions">Transacciones</button>
+              <button class="border-0 bg-transparent text-base font-medium tracking-tight py-1.5 whitespace-nowrap ${state.page==='recurring'||state.page==='creditcard'?'font-semibold':''}" style="color:${state.page==='recurring'||state.page==='creditcard'?'var(--foreground)':'inherit'}" data-page="recurring">Recurrentes</button>
+            </nav>
+          </div>
+          <div class="flex-1 hidden lg:block"></div>
+          <div class="search-area w-full lg:w-auto">
+            <div class="h-10 lg:h-8 w-full lg:min-w-[190px] lg:max-w-[250px] border rounded-lg flex items-center gap-2 px-2.5 text-xs" style="border-color:var(--border);background:var(--card);color:var(--muted-foreground)"><span>⌕</span><input class="min-w-0 h-auto border-0 bg-transparent p-0 shadow-none focus:shadow-none" placeholder="Search" aria-label="Buscar"><span class="ml-auto border rounded px-1.5 py-0.5 text-[10px] whitespace-nowrap" style="border-color:var(--border);background:var(--muted);color:var(--muted-foreground)">⌘ K</span></div>
+          </div>
+          <div class="actions-area">
+            <div class="flex items-center gap-2 min-w-max">
+              <button class="w-8 h-8 rounded-full border grid place-items-center transition-all hover:-translate-y-px min-w-[34px]" style="background:var(--card);border-color:var(--border);color:var(--foreground)" id="themeBtn" type="button" title="Cambiar tema">${state.theme==='dark'?'☾':'☼'}</button>
+              <button class="w-8 h-8 rounded-full border grid place-items-center transition-all hover:-translate-y-px min-w-[34px]" style="background:var(--card);border-color:var(--border);color:var(--foreground)" id="reloadData" type="button" title="Recargar">↻</button>
+              <button class="w-8 h-8 rounded-full border grid place-items-center min-w-[34px]" style="background:var(--card);border-color:var(--border);color:var(--foreground)" type="button" title="Notificaciones">♧</button>
+              <div class="h-8 hidden lg:flex items-center gap-2 font-bold max-w-[260px] overflow-hidden text-sm"><span class="w-8 h-8 rounded-full grid place-items-center font-extrabold text-xs" style="background:var(--muted);color:var(--foreground)">${esc(initials)}</span><span class="whitespace-nowrap overflow-hidden text-ellipsis">${esc(state.user.nombre)}</span></div>
+              <button class="hidden h-8 px-3 text-sm rounded-lg border font-bold items-center justify-center" style="background:var(--card);color:var(--foreground);border-color:var(--border)" id="logoutBtn2">Salir</button>
+            </div>
           </div>
         </header>
         <main class="w-full max-w-[1500px] px-9 pt-10 pb-14 overflow-hidden">${pageContent()}</main>
@@ -283,13 +290,15 @@
   }
 
   function navBtn(id,label,icon){
-    if(state.sidebarCollapsed){
+    const collapsed = state.sidebarCollapsed && window.innerWidth > 900;
+    if(collapsed){
       return `<button class="w-11 h-11 rounded-xl border-0 grid place-items-center transition-colors ${state.page===id?'':'bg-transparent'}" style="${state.page===id?'background:var(--accent);color:var(--accent-foreground)':'color:var(--foreground)'}" data-page="${id}" type="button" title="${label}"><span class="w-5 h-5 grid place-items-center">${iconSvg(icon)}</span></button>`;
     }
     return `<button class="w-full h-9 min-h-[36px] px-2.5 border-0 rounded-lg flex items-center justify-start gap-2 text-left mb-0.5 transition-colors ${state.page===id?'font-semibold':'font-normal'}" style="background:${state.page===id?'var(--accent)':'transparent'};color:${state.page===id?'var(--accent-foreground)':'var(--foreground)'}" data-page="${id}" type="button"><span class="w-4 h-4 min-w-[17px] grid place-items-center">${iconSvg(icon)}</span><span class="flex-1 text-[13px] leading-none whitespace-nowrap overflow-hidden text-ellipsis">${label}</span></button>`;
   }
   function navStatic(label,icon){
-    if(state.sidebarCollapsed) return `<button class="w-11 h-11 rounded-xl border-0 grid place-items-center bg-transparent" style="color:var(--foreground)" type="button" title="${label}"><span class="w-5 h-5 grid place-items-center">${iconSvg(icon)}</span></button>`;
+    const collapsed = state.sidebarCollapsed && window.innerWidth > 900;
+    if(collapsed) return `<button class="w-11 h-11 rounded-xl border-0 grid place-items-center bg-transparent" style="color:var(--foreground)" type="button" title="${label}"><span class="w-5 h-5 grid place-items-center">${iconSvg(icon)}</span></button>`;
     return `<button class="w-full h-9 min-h-[36px] px-2.5 border-0 rounded-lg bg-transparent flex items-center justify-start gap-2 text-left mb-0.5" style="color:var(--foreground)" type="button"><span class="w-4 h-4 min-w-[17px] grid place-items-center">${iconSvg(icon)}</span><span class="flex-1 text-[13px] leading-none font-normal whitespace-nowrap overflow-hidden text-ellipsis">${label}</span><span class="w-4 h-4 ml-auto grid place-items-center">${iconSvg('chevron')}</span></button>`;
   }
 
@@ -935,8 +944,17 @@
     $$('.navBtn,[data-page]').forEach(b=>{ if(b.dataset && b.dataset.page) b.onclick=()=>{ state.mobileMenuOpen=false; setPage(b.dataset.page); }; });
     $$('[data-dash-tab]').forEach(b=>b.onclick=()=>{state.dashboardTab=b.dataset.dashTab; render();});
     $$('#collapseBtn,#collapseBtnTop').forEach(btn=>btn?.addEventListener('click',()=>{state.sidebarCollapsed=!state.sidebarCollapsed;localStorage.setItem('levelup_sidebar',state.sidebarCollapsed?'1':'0');render();}));
-    $('#collapseBtnMobileAlt')?.addEventListener('click',()=>{ state.mobileMenuOpen=!state.mobileMenuOpen; render(); });
-    document.addEventListener('click',(event)=>{ if(event.target.closest('#mobileBackdrop')){ state.mobileMenuOpen=false; render(); } },{once:true});
+    $('#collapseBtnMobileAlt')?.addEventListener('click',(e)=>{
+      e.stopPropagation();
+      state.mobileMenuOpen = true;
+      $('.sidebar-mobile')?.classList.add('mobile-open');
+      if ($('#mobileBackdrop')) $('#mobileBackdrop').style.display = '';
+    });
+    $('#mobileBackdrop')?.addEventListener('click',()=>{
+      state.mobileMenuOpen = false;
+      $('.sidebar-mobile')?.classList.remove('mobile-open');
+      if ($('#mobileBackdrop')) $('#mobileBackdrop').style.display = 'none';
+    });
     $('#themeBtn')?.addEventListener('click',()=>{state.theme=state.theme==='dark'?'light':'dark';localStorage.setItem('fp_theme',state.theme);render();});
     $('#logoutBtn')?.addEventListener('click',logout); $('#logoutBtn2')?.addEventListener('click',logout);
     $$('#reloadData').forEach(btn=>btn?.addEventListener('click',async()=>{await loadAll();render();toast('Datos recargados');}));

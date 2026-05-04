@@ -192,8 +192,8 @@ label{font-size:12px;font-weight:650;color:var(--muted-foreground);display:block
 
 /* Mobile sidebar drawer */
 @media(max-width:900px){
-  .sidebar-mobile{position:fixed;left:0;top:0;bottom:0;width:min(320px,80vw);z-index:1000;transform:translateX(-110%);transition:transform .22s ease;box-shadow:24px 0 70px rgba(15,23,42,.24)}
-  .sidebar-mobile.mobile-open{transform:translateX(0)}
+  .sidebar-mobile{position:fixed;left:0;top:0;bottom:0;width:min(320px,80vw) !important;min-width:0 !important;max-width:min(320px,80vw) !important;z-index:1000;transform:translateX(-110%);transition:transform .22s ease;box-shadow:24px 0 70px rgba(15,23,42,.24)}
+  .sidebar-mobile.mobile-open{transform:translateX(0) !important;}
   .sidebar-collapsed-mobile{width:min(320px,80vw) !important;min-width:0 !important;max-width:min(320px,80vw) !important}
   .mobileOnly{display:inline-flex !important}
 }
@@ -210,13 +210,16 @@ label{font-size:12px;font-weight:650;color:var(--muted-foreground);display:block
 
 /* === Responsive overrides === */
 @media(max-width:900px){
+  .main-transition {
+    margin-left: 0 !important;
+  }
   .cards-responsive{grid-template-columns:1fr !important}
   .grid-responsive{grid-template-columns:1fr !important}
   .row-responsive{grid-template-columns:1fr !important}
   .topbar-mobile{
     display:grid !important;
-    grid-template-columns:42px 1px 42px minmax(36px,1fr) auto;
-    grid-template-areas:"panel div menu logo actions" "search search search search search" "tabs tabs tabs tabs tabs";
+    grid-template-columns:42px minmax(36px,1fr) auto;
+    grid-template-areas:"menu logo actions" "search search search" "tabs tabs tabs";
     column-gap:10px;row-gap:10px;
   }
   .topbar-mobile .topTabs-area{grid-area:tabs}
