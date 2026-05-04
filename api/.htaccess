@@ -1,0 +1,39 @@
+# =====================================================================
+# Protección de archivos sensibles del backend
+# =====================================================================
+# Bloquea el acceso HTTP directo a archivos que NO son endpoints.
+# Estos archivos solo deben ser incluidos por los endpoints (.php "públicos")
+# pero nunca servidos al navegador.
+#
+# Si alguien intenta acceder a:
+#   https://tu-sitio.com/api/config.php  -> 403 Forbidden
+#   https://tu-sitio.com/api/db.php      -> 403 Forbidden
+#   https://tu-sitio.com/api/security.php -> 403 Forbidden
+#
+# Los endpoints (auth.php, transactions.php, etc.) siguen accesibles.
+
+<FilesMatch "^(config|db|security)\.php$">
+    # Apache 2.4+
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    # Apache 2.2 (compatibilidad)
+    <IfModule !mod_authz_core.c>
+        Order deny,allow
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# Bloquear acceso directo al directorio de logs si existe
+<FilesMatch "\.log$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order deny,allow
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# Bloquear listado del directorio /api
+Options -Indexes

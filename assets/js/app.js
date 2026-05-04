@@ -1,0 +1,1031 @@
+/* ============================================================
+   LevelUp Finance · app.js (Tailwind Edition)
+   Todas las clases CSS propias reemplazadas por Tailwind utilities.
+   ============================================================ */
+(() => {
+  const API = './api';
+  const $ = (s, r=document) => r.querySelector(s);
+  const $$ = (s, r=document) => Array.from(r.querySelectorAll(s));
+  const root = $('#root');
+  const APP_TIMEZONE = 'America/Lima';
+  const today = () => {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: APP_TIMEZONE, year:'numeric', month:'2-digit', day:'2-digit'
+    }).formatToParts(new Date());
+    const get = (type) => parts.find(p => p.type === type)?.value || '';
+    return `${get('year')}-${get('month')}-${get('day')}`;
+  };
+  const fmt = (n, sign=false) => {
+    n = Number(n || 0);
+    const p = n < 0 ? '-' : sign && n > 0 ? '+' : '';
+    return p + 'S/ ' + Math.abs(n).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  };
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const attrJson = (v) => esc(JSON.stringify(v));
+  const parseLocal = (v) => { const [y,m,d] = String(v || today()).split('-').map(Number); return new Date(y, (m||1)-1, d||1); };
+  const MOS = ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
+  const CHART_COLORS = ['#2F6BFF','#21A67A','#E24A5A','#F2A81D','#7C5CFF','#00A6A6','#C45A9A','#64748B'];
+  const ml = (v) => { const d=parseLocal(v); return `${MOS[d.getMonth()]} ${d.getFullYear()}`; };
+  const ym = (v) => { const d=parseLocal(v); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; };
+  let state = { user:null, csrf:'', page:'dashboard', dashboardTab:'overview', theme:localStorage.getItem('fp_theme')||'dark', sidebarCollapsed:localStorage.getItem('levelup_sidebar')==='1', txs:[], cats:[], recs:[], banks:[], creditCards:[], loading:false, filterType:'all', filterMonth:'all', filterCategory:'all', cardDebtFilter:'all', cardDebtStatusFilter:'all', recurrentKindFilter:'all', recurrentEntityFilter:'all', search:'' };
+  document.documentElement.dataset.theme = state.theme;
+
+  async function api(path, opts={}) {
+    const headers = {'Content-Type':'application/json', ...(opts.headers||{})};
+    if (state.csrf) headers['X-CSRF-Token'] = state.csrf;
+    const res = await fetch(`${API}/${path}`, { credentials:'include', ...opts, headers });
+    const type = res.headers.get('content-type') || '';
+    const data = type.includes('application/json') ? await res.json() : await res.text();
+    if (!res.ok || (data && data.ok === false)) throw new Error(data.message || 'Error de servidor');
+    return data;
+  }
+  async function boot() {
+    try {
+      const me = await api('auth.php?action=me', {method:'GET'});
+      state.user = me.user || null;
+      state.csrf = me.csrf || '';
+      if (state.user) await loadAll();
+    } catch(e) {
+      renderError('No se pudo conectar con el servidor PHP. Revisa api/config.php y la base de datos.');
+      return;
+    }
+    render();
+  }
+  async function loadAll() {
+    if (!state.user) return;
+    try {
+      const [cats, txs, recs, banks, creditCards] = await Promise.all([
+        api('categories.php'), api('transactions.php'), api('recurring.php'), api('banks.php'), api('credit_cards.php')
+      ]);
+      state.cats = cats.items || [];
+      state.txs = (txs.items || []).map(x => ({...x, id:+x.id, monto:+x.monto}));
+      state.recs = (recs.items || []).map(x => ({...x, id:+x.id, banco_id:x.banco_id?+x.banco_id:null, tarjeta_id:x.tarjeta_id?+x.tarjeta_id:null, monto_total:+x.monto_total, cuota_mensual:+x.cuota_mensual, cuotas_total:+x.cuotas_total, cuotas_pagadas:+x.cuotas_pagadas}));
+      state.banks = (banks.items || []).map(x => ({...x, id:+x.id}));
+      state.creditCards = (creditCards.items || []).map(x => ({...x, id:+x.id, limite_credito:+(x.limite_credito||0), dia_pago:+(x.dia_pago||0)}));
+    } catch(e) { toast(e.message, 'danger'); }
+  }
+  function setPage(p){ state.page=p; render(); }
+  function catsBy(type){ return state.cats.filter(c=>c.tipo===type); }
+  function iconFor(name){ return (state.cats.find(c=>c.nombre===name)||{}).icono || '📦'; }
+  function bankNameById(id){ return (state.banks.find(b=>+b.id===+id)||{}).nombre || ''; }
+  function loanBankLabel(r){ return r.banco_nombre || bankNameById(r.banco_id) || ''; }
+  function creditCardLabel(card){
+    if(!card) return '';
+    const last = card.ultimos4 ? ` •••• ${card.ultimos4}` : '';
+    const bank = card.banco_nombre ? ` · ${card.banco_nombre}` : '';
+    return `${card.nombre}${last}${bank}`;
+  }
+  function creditCardById(id){ return state.creditCards.find(c=>+c.id===+id) || null; }
+  function creditCardNameById(id){ return creditCardLabel(creditCardById(id)); }
+  function nextMonthDate(base=today()){
+    const d=parseLocal(base); d.setMonth(d.getMonth()+1);
+    return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+  }
+  function paymentDayDate(cardId, base=today()){
+    const card = creditCardById(cardId);
+    const d=parseLocal(base); d.setMonth(d.getMonth()+1);
+    const day = Math.min(Math.max(1, Number(card?.dia_pago || d.getDate() || 1)), 28);
+    d.setDate(day);
+    return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+  }
+  function ymdFromDate(d){ return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; }
+  function addMonthsDate(base, months){ const d=parseLocal(base || today()); d.setMonth(d.getMonth()+Number(months||0)); return ymdFromDate(d); }
+  function formatDateHuman(v){ if(!v) return '-'; const d=parseLocal(v); return `${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}/${d.getFullYear()}`; }
+  function nextRecDueDate(r){
+    if(!r) return '';
+    const paid = Number(r.cuotas_pagadas || 0);
+    const total = Number(r.cuotas_total || 0);
+    if(paid >= total) return '';
+    return addMonthsDate(r.fecha_inicio || today(), paid);
+  }
+  function nextMonthKey(){ return ym(nextMonthDate(today())); }
+  function monthOffsetDate(offset=0){ const d = parseLocal(today()); d.setDate(1); d.setMonth(d.getMonth()+Number(offset||0)); return d; }
+  function monthOffsetKey(offset=0){ return monthKey(monthOffsetDate(offset)); }
+  function scheduledDebtForMonth(recs=state.recs, offset=0){
+    const target = monthOffsetKey(offset);
+    return recs.reduce((sum,r)=>{
+      const paid = Number(r.cuotas_pagadas || 0), total = Number(r.cuotas_total || 0), cuota = Number(r.cuota_mensual || 0);
+      if(!cuota || paid >= total) return sum;
+      let subtotal = 0;
+      for(let i=paid; i<total; i++){ const due = addMonthsDate(r.fecha_inicio || today(), i); if(monthKey(parseLocal(due)) === target) subtotal += cuota; }
+      return sum + subtotal;
+    },0);
+  }
+  function nextMonthPayment(recs=state.recs){
+    const target = nextMonthKey();
+    return recs.reduce((s,r)=>{ const due = nextRecDueDate(r); return due && ym(due) === target ? s + Number(r.cuota_mensual || 0) : s; },0);
+  }
+  function cardDebtItems(){ return state.recs.filter(r=>r.tipo === 'creditcard'); }
+  function recBelongsToCard(r, cardId){ return String(r.tarjeta_id || '') === String(cardId || ''); }
+  function manualCardDebtItems(){ return cardDebtItems().filter(r=>!r.tarjeta_id); }
+  function cardDebtStatus(r){
+    const paid = Number(r.cuotas_pagadas || 0) >= Number(r.cuotas_total || 0);
+    if(paid) return 'paid';
+    const due = nextRecDueDate(r);
+    if(due && parseLocal(due) < parseLocal(today())) return 'overdue';
+    if(due && ym(due) === nextMonthKey()) return 'next_month';
+    return 'pending';
+  }
+  function cardDebtMatchesStatus(r){ const f = state.cardDebtStatusFilter || 'all'; return f === 'all' || cardDebtStatus(r) === f; }
+  function cardDebtFilteredItems(){
+    let arr = cardDebtItems();
+    if(state.cardDebtFilter === 'manual') arr = arr.filter(r=>!r.tarjeta_id);
+    else if(state.cardDebtFilter !== 'all') arr = arr.filter(r=>recBelongsToCard(r,state.cardDebtFilter));
+    return arr.filter(cardDebtMatchesStatus);
+  }
+  function filteredTxs(){
+    let arr = [...state.txs];
+    if (state.filterType !== 'all') arr = arr.filter(t=>t.tipo===state.filterType);
+    if (state.filterMonth !== 'all') arr = arr.filter(t=>ml(t.fecha)===state.filterMonth);
+    if (state.filterCategory !== 'all') arr = arr.filter(t=>t.categoria===state.filterCategory);
+    const q = state.search.trim().toLowerCase();
+    if (q) arr = arr.filter(t => String(t.descripcion||'').toLowerCase().includes(q) || String(t.categoria||'').toLowerCase().includes(q));
+    return arr.sort((a,b)=>String(b.fecha).localeCompare(String(a.fecha)) || b.id-a.id);
+  }
+  function stats(arr=state.txs){
+    const income = arr.filter(t=>t.tipo==='income').reduce((s,t)=>s+t.monto,0);
+    const expense = arr.filter(t=>t.tipo==='expense').reduce((s,t)=>s+t.monto,0);
+    return {income, expense, balance:income-expense, rate:income>0?((income-expense)/income*100).toFixed(1):'0'};
+  }
+  function debt(recs=state.recs){ return recs.reduce((s,r)=>s+Math.max(0,r.cuotas_total-r.cuotas_pagadas)*r.cuota_mensual,0); }
+  function pendingMonth(recs=state.recs){
+    const cur = ym(today());
+    return recs.reduce((s,r)=>{
+      const st = parseLocal(r.fecha_inicio);
+      for(let i=0;i<r.cuotas_total;i++){ const d = new Date(st); d.setMonth(d.getMonth()+i); if(ym(d)===cur && i>=r.cuotas_pagadas) return s+r.cuota_mensual; }
+      return s;
+    },0);
+  }
+  function activeMonthlyDebt(recs=state.recs){ return recs.filter(r=>Number(r.cuotas_pagadas||0)<Number(r.cuotas_total||0)).reduce((s,r)=>s+Number(r.cuota_mensual||0),0); }
+  function activeRecs(recs=state.recs){ return recs.filter(r=>Number(r.cuotas_pagadas||0)<Number(r.cuotas_total||0)); }
+  function loanRecs(){ return state.recs.filter(r=>r.tipo==='loan'); }
+  function fixedPaymentRecs(){ return state.recs.filter(r=>r.tipo==='subscription'); }
+  function cardRecs(){ return state.recs.filter(r=>r.tipo==='creditcard'); }
+  function recurrentSummary(recs){ return { monthly:activeMonthlyDebt(recs), total:debt(recs), active:activeRecs(recs).length, count:recs.length }; }
+  function months(){ return [...new Set(state.txs.map(t=>ml(t.fecha)))]; }
+  function monthKey(d){ return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; }
+  function monthLabelFromKey(k){ const [y,m] = String(k).split('-').map(Number); return `${MOS[(m||1)-1]} ${y||''}`.trim(); }
+  function clampPct(n){ return Math.max(0, Math.min(100, Number(n || 0))); }
+
+  /* === Render === */
+  function renderError(msg){ root.innerHTML = `<div class="min-h-screen grid place-items-center p-6" style="background:var(--background)"><div class="w-full max-w-md p-8 rounded-2xl border" style="background:var(--card);border-color:var(--border)"><div class="w-16 h-16 rounded-2xl bg-white border grid place-items-center mx-auto mb-4" style="border-color:var(--border)">FP</div><h1 class="text-center text-2xl font-bold m-0">Error</h1><p class="text-center text-sm mt-2" style="color:var(--muted-foreground)">${esc(msg)}</p></div></div>`; }
+  function toast(msg, type='ok'){
+    let el = $('#toast');
+    if (!el) { el = document.createElement('div'); el.id='toast'; el.style.cssText='position:fixed;right:18px;bottom:18px;z-index:100;max-width:360px'; document.body.appendChild(el); }
+    const cls = type==='danger' ? 'bg-red-500/10 border-red-500/25 text-red-400' : 'bg-green-500/10 border-green-500/25 text-green-500';
+    el.innerHTML = `<div class="px-3 py-2.5 rounded-xl text-sm border ${cls}">${esc(msg)}</div>`;
+    setTimeout(()=>{ if(el) el.innerHTML=''; }, 3200);
+  }
+  function render(){
+    document.documentElement.dataset.theme = state.theme;
+    root.innerHTML = state.user ? appShell() : authShell();
+    bind();
+    if(state.user) setTimeout(renderChartJsDoughnuts, 0);
+  }
+
+  /* === Auth Shell === */
+  function authShell(){
+    return `<main class="min-h-screen grid place-items-center p-6" style="background:var(--background)">
+      <section class="w-full max-w-md rounded-2xl p-8 border" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
+        <div class="w-16 h-16 rounded-2xl bg-white border grid place-items-center mx-auto mb-4 overflow-hidden p-2.5" style="border-color:var(--border)"><img src="./assets/levelup-logo.png" alt="LevelUp Finance" class="w-full h-full object-contain"></div>
+        <h1 class="text-center text-3xl font-bold m-0 tracking-tight">LevelUp Finance</h1>
+        <p class="text-center text-sm mt-1.5 mb-5" style="color:var(--muted-foreground)">Control financiero privado por usuario</p>
+        <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl mb-5" style="background:var(--muted)">
+          <button id="tabLogin" class="active border-0 rounded-lg py-2.5 font-semibold text-sm" style="background:var(--card);color:var(--foreground);box-shadow:0 1px 2px rgba(15,23,42,.08)">Ingresar</button>
+          <button id="tabRegister" class="border-0 rounded-lg py-2.5 font-semibold text-sm bg-transparent" style="color:var(--muted-foreground)">Crear cuenta</button>
+        </div>
+        <form id="authForm" class="grid gap-3">
+          <div id="nameBox" class="hidden"><label>Nombre</label><input name="nombre" placeholder="Tu nombre"></div>
+          <div><label>Correo</label><input name="email" type="email" required placeholder="correo@dominio.com"></div>
+          <div><label>Contraseña</label><input name="password" type="password" minlength="8" required placeholder="Mínimo 8 caracteres"></div>
+          <div id="authMsg"></div>
+          <button class="h-10 border-0 rounded-xl font-bold px-4 inline-flex items-center justify-center" style="background:var(--primary);color:var(--primary-foreground)" type="submit">Ingresar</button>
+        </form>
+      </section>
+    </main>`;
+  }
+
+  /* === Icons === */
+  function iconSvg(name){
+    const attrs = 'width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+    const icons = {
+      command:`<svg ${attrs}><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0 0-6Z"/></svg>`,
+      panel:`<svg ${attrs}><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>`,
+      dashboard:`<svg ${attrs}><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>`,
+      tasks:`<svg ${attrs}><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>`,
+      apps:`<svg ${attrs}><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></svg>`,
+      shield:`<svg ${attrs}><path d="M20 13c0 5-3.5 7.5-8 9-4.5-1.5-8-4-8-9V5l8-3 8 3z"/><path d="m9 12 2 2 4-4"/></svg>`,
+      bug:`<svg ${attrs}><path d="m8 2 1.88 1.88"/><path d="M14.12 3.88 16 2"/><path d="M9 7.13v-1a3 3 0 1 1 6 0v1"/><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/><path d="M12 20v-9"/><path d="M6.53 9C4.6 9 3 7.4 3 5.47"/><path d="M20.97 5.47C20.97 7.4 19.4 9 17.47 9"/><path d="M6 13H2"/><path d="M22 13h-4"/></svg>`,
+      settings:`<svg ${attrs}><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.38a2 2 0 0 0-.73-2.73l-.15-.09a2 2 0 0 1-1-1.74v-.51a2 2 0 0 1 1-1.72l.15-.1a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>`,
+      help:`<svg ${attrs}><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.82 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>`,
+      credit:`<svg ${attrs}><rect width="20" height="14" x="2" y="5" rx="2"/><path d="M2 10h20"/></svg>`,
+      repeat:`<svg ${attrs}><path d="m17 2 4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`,
+      users:`<svg ${attrs}><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
+      chevron:`<svg ${attrs}><path d="m9 18 6-6-6-6"/></svg>`
+    };
+    return icons[name] || icons.dashboard;
+  }
+
+  /* === App Shell === */
+  function appShell(){
+    const initials = String(state.user.nombre || 'U').trim().split(/\s+/).map(x=>x[0]).join('').slice(0,2).toUpperCase();
+    return `<div class="min-h-screen" style="background:var(--background)">
+      ${state.mobileMenuOpen?'<div class="mobileBackdrop" id="mobileBackdrop"></div>':''}
+      <aside class="fixed left-0 top-0 bottom-0 h-screen flex flex-col overflow-hidden border-r z-50 sidebar-transition ${state.mobileMenuOpen?'mobile-open':''}" style="width:${state.sidebarCollapsed?'78px':'250px'};min-width:${state.sidebarCollapsed?'78px':'250px'};max-width:${state.sidebarCollapsed?'78px':'250px'};background:var(--card);border-color:var(--border)">
+        <div class="h-[78px] px-4 pt-4 pb-3 flex items-start gap-2.5 shrink-0 ${state.sidebarCollapsed?'justify-center px-0':''}">
+          <button class="w-9 h-9 min-w-[36px] rounded-xl bg-white border grid place-items-center overflow-hidden p-1 cursor-pointer shrink-0" style="border-color:var(--line)" data-page="dashboard" type="button" title="Ir al inicio"><img src="./assets/levelup-logo.png" alt="LevelUp Finance" class="w-full h-full object-contain"></button>
+          ${state.sidebarCollapsed?'':`<div class="min-w-0 flex-1 pt-px"><b class="block text-sm leading-tight font-bold tracking-tight whitespace-nowrap overflow-hidden text-ellipsis" style="letter-spacing:-.04em">LevelUp Finance</b><span class="block mt-0.5 text-xs leading-tight whitespace-nowrap overflow-hidden text-ellipsis" style="color:var(--foreground)">Finanzas personales</span></div><button class="w-5 h-5 ml-auto mt-px border-0 bg-transparent grid place-items-center rounded-lg text-sm hover:bg-slate-100" id="collapseBtn" title="Colapsar menú" style="color:var(--foreground)">${state.sidebarCollapsed?'›':'⌄'}</button>`}
+        </div>
+        <nav class="flex-1 ${state.sidebarCollapsed?'px-3 items-center gap-1.5':'px-3.5 pb-4'} flex flex-col overflow-y-auto overflow-x-hidden">
+          ${state.sidebarCollapsed?'':`<div class="mx-2.5 mt-3.5 mb-2 text-xs font-medium" style="color:var(--muted-foreground)">General</div>`}
+          ${navBtn('dashboard','Dashboard','dashboard')}
+          ${navBtn('transactions','Transacciones','tasks')}
+          ${navBtn('recurring','Recurrentes','apps')}
+          ${navBtn('creditcard','Tarjeta','credit')}
+          ${state.sidebarCollapsed?'':`<div class="mx-2.5 mt-3.5 mb-2 text-xs font-medium" style="color:var(--muted-foreground)">Pages</div>`}
+          ${navBtn('categories','Categorías','users')}
+          ${navStatic('Cuenta','shield')}
+          ${navStatic('Errores','bug')}
+          ${state.sidebarCollapsed?'':`<div class="mx-2.5 mt-3.5 mb-2 text-xs font-medium" style="color:var(--muted-foreground)">Other</div>`}
+          ${navBtn('settings','Ajustes','settings')}
+          ${navStatic('Help Center','help')}
+        </nav>
+        ${state.sidebarCollapsed?'':`<div class="h-16 px-3.5 border-t flex items-center gap-2 shrink-0" style="background:var(--card);border-color:var(--border)">
+          <span class="w-8 h-8 rounded-full grid place-items-center font-extrabold text-xs shrink-0" style="background:var(--muted);color:var(--foreground)">${esc(initials)}</span>
+          <div class="min-w-0 flex-1 leading-tight"><b class="block text-xs whitespace-nowrap overflow-hidden text-ellipsis">${esc(state.user.nombre)}</b><span class="block mt-0.5 text-[10px] whitespace-nowrap overflow-hidden text-ellipsis" style="color:var(--muted-foreground)">${esc(state.user.email)}</span></div>
+          <button class="h-7 px-2 text-[10px] rounded-lg border font-bold" style="background:var(--card);color:var(--foreground);border-color:var(--border)" id="logoutBtn">Salir</button>
+        </div>`}
+      </aside>
+      <section class="min-h-screen main-transition" style="margin-left:${state.sidebarCollapsed?'78px':'250px'}">
+        <header class="sticky top-0 z-40 h-16 min-h-[64px] px-5 flex items-center gap-4 overflow-hidden border-b" style="background:var(--card);border-color:var(--border)">
+          <button class="w-8 h-8 min-w-[34px] rounded-lg border grid place-items-center p-0" style="background:var(--card);color:var(--foreground);border-color:var(--border);box-shadow:0 2px 10px rgba(15,23,42,.05)" id="collapseBtnTop" title="Abrir menú">${iconSvg('panel')}</button>
+          <span class="w-px h-6 block" style="background:var(--border)"></span>
+          <button class="mobileMenuIconBtn place-items-center w-10 h-10 min-w-[42px] rounded-xl border-0 p-0" style="border:1px solid var(--line);background:var(--card);color:var(--fg)" id="collapseBtnMobileAlt" type="button" title="Abrir menú"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></svg></button>
+          <button class="mobileTopLogo place-items-center w-10 h-10 min-w-[42px] rounded-xl border-0 bg-transparent p-1" data-page="dashboard" type="button" title="Ir al inicio"><img src="./assets/levelup-logo.png" alt="LevelUp Finance" class="w-full h-full object-contain"></button>
+          <nav class="flex items-center gap-7 min-w-max" style="color:var(--muted-foreground)">
+            <button class="border-0 bg-transparent text-base font-medium tracking-tight py-1.5 whitespace-nowrap ${state.page==='dashboard'?'font-semibold':''}" style="color:${state.page==='dashboard'?'var(--foreground)':'inherit'}" data-page="dashboard">Overview</button>
+            <button class="border-0 bg-transparent text-base font-medium tracking-tight py-1.5 whitespace-nowrap ${state.page==='transactions'?'font-semibold':''}" style="color:${state.page==='transactions'?'var(--foreground)':'inherit'}" data-page="transactions">Transacciones</button>
+            <button class="border-0 bg-transparent text-base font-medium tracking-tight py-1.5 whitespace-nowrap ${state.page==='recurring'||state.page==='creditcard'?'font-semibold':''}" style="color:${state.page==='recurring'||state.page==='creditcard'?'var(--foreground)':'inherit'}" data-page="recurring">Recurrentes</button>
+          </nav>
+          <div class="flex-1"></div>
+          <div class="h-8 min-w-[190px] max-w-[250px] border rounded-lg flex items-center gap-2 px-2.5 text-xs" style="border-color:var(--border);background:var(--card);color:var(--muted-foreground)"><span>⌕</span><input class="min-w-0 h-auto border-0 bg-transparent p-0 shadow-none focus:shadow-none" placeholder="Search" aria-label="Buscar"><span class="ml-auto border rounded px-1.5 py-0.5 text-[10px] whitespace-nowrap" style="border-color:var(--border);background:var(--muted);color:var(--muted-foreground)">⌘ K</span></div>
+          <div class="flex items-center gap-2 min-w-max">
+            <button class="w-8 h-8 rounded-full border grid place-items-center transition-all hover:-translate-y-px min-w-[34px]" style="background:var(--card);border-color:var(--border);color:var(--foreground)" id="themeBtn" type="button" title="Cambiar tema">${state.theme==='dark'?'☾':'☼'}</button>
+            <button class="w-8 h-8 rounded-full border grid place-items-center transition-all hover:-translate-y-px min-w-[34px]" style="background:var(--card);border-color:var(--border);color:var(--foreground)" id="reloadData" type="button" title="Recargar">↻</button>
+            <button class="w-8 h-8 rounded-full border grid place-items-center min-w-[34px]" style="background:var(--card);border-color:var(--border);color:var(--foreground)" type="button" title="Notificaciones">♧</button>
+            <div class="h-8 flex items-center gap-2 font-bold max-w-[260px] overflow-hidden text-sm"><span class="w-8 h-8 rounded-full grid place-items-center font-extrabold text-xs" style="background:var(--muted);color:var(--foreground)">${esc(initials)}</span><span class="whitespace-nowrap overflow-hidden text-ellipsis">${esc(state.user.nombre)}</span></div>
+            <button class="hidden h-8 px-3 text-sm rounded-lg border font-bold items-center justify-center" style="background:var(--card);color:var(--foreground);border-color:var(--border)" id="logoutBtn2">Salir</button>
+          </div>
+        </header>
+        <main class="w-full max-w-[1500px] px-9 pt-10 pb-14 overflow-hidden">${pageContent()}</main>
+      </section>
+    </div>`;
+  }
+
+  function navBtn(id,label,icon){
+    if(state.sidebarCollapsed){
+      return `<button class="w-11 h-11 rounded-xl border-0 grid place-items-center transition-colors ${state.page===id?'':'bg-transparent'}" style="${state.page===id?'background:var(--accent);color:var(--accent-foreground)':'color:var(--foreground)'}" data-page="${id}" type="button" title="${label}"><span class="w-5 h-5 grid place-items-center">${iconSvg(icon)}</span></button>`;
+    }
+    return `<button class="w-full h-9 min-h-[36px] px-2.5 border-0 rounded-lg flex items-center justify-start gap-2 text-left mb-0.5 transition-colors ${state.page===id?'font-semibold':'font-normal'}" style="background:${state.page===id?'var(--accent)':'transparent'};color:${state.page===id?'var(--accent-foreground)':'var(--foreground)'}" data-page="${id}" type="button"><span class="w-4 h-4 min-w-[17px] grid place-items-center">${iconSvg(icon)}</span><span class="flex-1 text-[13px] leading-none whitespace-nowrap overflow-hidden text-ellipsis">${label}</span></button>`;
+  }
+  function navStatic(label,icon){
+    if(state.sidebarCollapsed) return `<button class="w-11 h-11 rounded-xl border-0 grid place-items-center bg-transparent" style="color:var(--foreground)" type="button" title="${label}"><span class="w-5 h-5 grid place-items-center">${iconSvg(icon)}</span></button>`;
+    return `<button class="w-full h-9 min-h-[36px] px-2.5 border-0 rounded-lg bg-transparent flex items-center justify-start gap-2 text-left mb-0.5" style="color:var(--foreground)" type="button"><span class="w-4 h-4 min-w-[17px] grid place-items-center">${iconSvg(icon)}</span><span class="flex-1 text-[13px] leading-none font-normal whitespace-nowrap overflow-hidden text-ellipsis">${label}</span><span class="w-4 h-4 ml-auto grid place-items-center">${iconSvg('chevron')}</span></button>`;
+  }
+
+  function pageContent(){
+    if(state.page==='transactions') return transactionsPage();
+    if(state.page==='recurring') return recurringPage(false);
+    if(state.page==='creditcard') return recurringPage(true);
+    if(state.page==='categories') return categoriesPage();
+    if(state.page==='settings') return settingsPage();
+    return dashboardPage();
+  }
+
+  /* === Card component === */
+  function card(label,value,sub,className=''){
+    const isFeatured = className.includes('balanceFeatured');
+    return `<div class="p-6 rounded-2xl border min-w-0 ${isFeatured?'balanceFeatured':''}" style="${isFeatured?'':'background:var(--card);border-color:var(--border);box-shadow:var(--shadow)'}"><div class="cardTitle text-sm font-bold mb-3" style="${isFeatured?'':'color:var(--foreground)'}">${label}</div><div class="big font-mono text-3xl font-black tracking-tighter">${value}</div><div class="sub text-sm mt-1.5" style="${isFeatured?'':'color:var(--muted-foreground)'}">${sub||''}</div>${isFeatured?'<span class="balanceHint relative z-[1] inline-flex mt-3.5 px-2.5 py-1.5 rounded-full bg-white/15 text-xs font-bold text-white">Saldo actual disponible</span>':''}</div>`;
+  }
+
+  /* === Chart functions === */
+  function monthlySummary(limit=6){
+    const end = parseLocal(today()); end.setDate(1);
+    const rows = [];
+    for(let i=limit-1;i>=0;i--){
+      const d = new Date(end); d.setMonth(d.getMonth()-i);
+      const key = monthKey(d);
+      rows.push({key, label:`${MOS[d.getMonth()]}`, full:monthLabelFromKey(key), income:0, expense:0});
+    }
+    const map = Object.fromEntries(rows.map(r=>[r.key,r]));
+    state.txs.forEach(t=>{
+      const d = parseLocal(t.fecha); d.setDate(1); const k = monthKey(d);
+      if(map[k] && (t.tipo==='income' || t.tipo==='expense')) map[k][t.tipo] += Number(t.monto || 0);
+    });
+    return rows;
+  }
+
+  function monthlyBarChart(){
+    const rows = monthlySummary(12);
+    const max = Math.max(1, ...rows.flatMap(r=>[Number(r.income||0), Number(r.expense||0)]));
+    const W=900,H=390,L=62,R=26,T=36,B=72;
+    const PW=W-L-R, PH=H-T-B, groupW=PW/rows.length, barW=Math.min(22, groupW/4.2);
+    const ticks = [0,.25,.5,.75,1];
+    const grid = ticks.map(p=>{
+      const y = T + PH - PH*p; const val = max*p;
+      return `<line x1="${L}" y1="${y}" x2="${W-R}" y2="${y}" stroke="var(--line)" stroke-width="1"/><text x="${L-12}" y="${y+4}" text-anchor="end" class="axisText">${Math.round(val)}</text>`;
+    }).join('');
+    const bars = rows.map((r,i)=>{
+      const income = Number(r.income||0), expense = Number(r.expense||0), net = income-expense;
+      const cx = L + i*groupW + groupW/2;
+      const hI = (income/max)*PH, hE = (expense/max)*PH;
+      const yI = T + PH - hI, yE = T + PH - hE;
+      return `<g class="monthlySvgGroup" style="--delay:${i*55}ms">
+        <rect class="animatedSvgBar" x="${cx-barW-4}" y="${yI}" width="${barW}" height="${Math.max(2,hI)}" rx="7" fill="#21A67A"><title>${r.full} | Ingresos: ${fmt(income)}</title></rect>
+        <rect class="animatedSvgBar" x="${cx+4}" y="${yE}" width="${barW}" height="${Math.max(2,hE)}" rx="7" fill="#E24A5A"><title>${r.full} | Gastos: ${fmt(expense)}</title></rect>
+        <text x="${cx}" y="${H-38}" text-anchor="middle" class="axisText">${r.label}</text>
+        <text x="${cx}" y="${H-18}" text-anchor="middle" class="axisText ${net>=0?'netPositive':'netNegative'}" style="font-size:10px;font-weight:800">${net!==0?fmt(net).replace('S/ ',''):''}</text>
+      </g>`;
+    }).join('');
+    return `<div class="p-6 rounded-2xl border min-h-[410px]" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
+      <div class="flex justify-between items-start gap-3 mb-4">
+        <div><div class="text-lg font-bold mb-1">Ingresos vs gastos mensuales</div><div class="text-sm" style="color:var(--muted-foreground)">Barras agrupadas por mes con saldo neto debajo.</div></div>
+        <div class="flex gap-3 flex-wrap text-xs" style="color:var(--muted-foreground)">
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:#21A67A"></span>Ingresos</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:#E24A5A"></span>Gastos</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:#2563eb"></span>Saldo neto</span>
+        </div>
+      </div>
+      <svg class="upgradedSvgChart svgChart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Ingresos y gastos mensuales">${grid}${bars}</svg>
+    </div>`;
+  }
+
+  function expenseDonutChart(){
+    const expenseTxs = state.txs.filter(t=>t.tipo==='expense');
+    if(!expenseTxs.length) return `<div class="p-6 rounded-2xl border" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)"><div class="text-sm font-bold mb-3">Distribución mensual de gastos</div><div class="text-center py-10" style="color:var(--muted-foreground)">Aún no hay gastos para graficar</div></div>`;
+    const monthTotals = {};
+    expenseTxs.forEach(t=>{ const d=parseLocal(t.fecha); d.setDate(1); const k=monthKey(d); monthTotals[k]=(monthTotals[k]||0)+Number(t.monto||0); });
+    let selectedKey = monthKey(parseLocal(today()));
+    if(!monthTotals[selectedKey]) selectedKey = Object.keys(monthTotals).sort().reverse()[0];
+    const byCat = {};
+    expenseTxs.forEach(t=>{ const d=parseLocal(t.fecha); d.setDate(1); const k=monthKey(d); if(k===selectedKey) byCat[t.categoria]=(byCat[t.categoria]||0)+Number(t.monto||0); });
+    let parts = Object.entries(byCat).sort((a,b)=>b[1]-a[1]);
+    if(!parts.length) return `<div class="p-6 rounded-2xl border" style="background:var(--card);border-color:var(--border)"><div class="text-sm font-bold mb-3">Distribución mensual de gastos</div><div class="text-center py-10" style="color:var(--muted-foreground)">Sin gastos en el mes seleccionado</div></div>`;
+    if(parts.length>7){ const top = parts.slice(0,6); const other = parts.slice(6).reduce((s,x)=>s+x[1],0); parts = [...top, ['Otros', other]]; }
+    const total = parts.reduce((s,x)=>s+x[1],0);
+    const labels = parts.map(x=>x[0]), values = parts.map(x=>Number(x[1]||0));
+    const colors = labels.map((_,i)=>CHART_COLORS[i%CHART_COLORS.length]);
+    const payload = {labels, values, colors, center:fmt(total), subtitle:'gasto mensual'};
+    return `<div class="p-6 rounded-2xl border" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
+      <div class="flex justify-between items-start gap-3 mb-4">
+        <div><div class="text-lg font-bold mb-1">Distribución mensual de gastos</div><div class="text-sm" style="color:var(--muted-foreground)">${esc(monthLabelFromKey(selectedKey))} · total gastado ${fmt(total)}</div></div>
+      </div>
+      <div class="flex gap-6 items-start flex-wrap lg:flex-nowrap">
+        <div class="chartJsCanvasBox"><canvas data-chartjs-doughnut="${attrJson(payload)}" aria-label="Distribución mensual de gastos" role="img"></canvas></div>
+        <div class="flex-1 min-w-0 grid gap-1">
+          ${parts.map(([name,value],i)=>{
+            const pct = total ? Number(value||0)/total*100 : 0;
+            return `<div class="chartJsLegendRow" style="--c:${colors[i]};--delay:${i*65}ms" title="${esc(name)} · ${fmt(value)} · ${pct.toFixed(1)}%">
+              <div class="legendLabel"><i></i><span>${iconFor(name)} ${esc(name)}</span></div>
+              <div class="legendBar"><em style="width:${Math.max(3,pct)}%"></em></div>
+              <b class="font-mono">${fmt(value)}</b>
+              <small>${pct.toFixed(1)}%</small>
+            </div>`;
+          }).join('')}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function debtTypeChart(){
+    const rows = [
+      {key:'loan', label:'Préstamos / bancos', icon:'🏦', value:debt(state.recs.filter(r=>r.tipo==='loan')), monthly:activeMonthlyDebt(state.recs.filter(r=>r.tipo==='loan')), color:'#2F6BFF'},
+      {key:'subscription', label:'Pagos fijos', icon:'📌', value:debt(state.recs.filter(r=>r.tipo==='subscription')), monthly:activeMonthlyDebt(state.recs.filter(r=>r.tipo==='subscription')), color:'#F2A81D'},
+      {key:'creditcard', label:'Tarjetas', icon:'💳', value:debt(state.recs.filter(r=>r.tipo==='creditcard')), monthly:activeMonthlyDebt(state.recs.filter(r=>r.tipo==='creditcard')), color:'#7C5CFF'}
+    ].filter(r=>Number(r.value||0)>0 || Number(r.monthly||0)>0);
+    const total = rows.reduce((s,r)=>s+Number(r.value||0),0);
+    if(!rows.length || !total) return `<div class="p-6 rounded-2xl border" style="background:var(--card);border-color:var(--border)"><div class="text-sm font-bold mb-3">Distribución de deuda</div><div class="text-center py-6" style="color:var(--muted-foreground)">Sin deuda pendiente</div></div>`;
+    const labels=rows.map(r=>r.label), values=rows.map(r=>Number(r.value||0)), colors=rows.map(r=>r.color);
+    const payload = {labels, values, colors, center:fmt(total), subtitle:'deuda total'};
+    return `<div class="p-6 rounded-2xl border" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
+      <div class="flex justify-between items-start gap-3 mb-4"><div><div class="text-lg font-bold mb-1">Distribución de deuda</div><div class="text-sm" style="color:var(--muted-foreground)">Préstamos, pagos fijos y tarjetas.</div></div></div>
+      <div class="flex gap-6 items-start flex-wrap lg:flex-nowrap">
+        <div class="chartJsCanvasBox"><canvas data-chartjs-doughnut="${attrJson(payload)}" aria-label="Distribución de deuda" role="img"></canvas></div>
+        <div class="flex-1 min-w-0 grid gap-1">
+          ${rows.map((r,i)=>{
+            const pct = total ? Number(r.value||0)/total*100 : 0;
+            return `<div class="chartJsLegendRow" style="--c:${r.color};--delay:${i*70}ms" title="${esc(r.label)} · Total ${fmt(r.value)} · Mensual ${fmt(r.monthly)}">
+              <div class="legendLabel"><i></i><span>${r.icon} ${esc(r.label)}</span></div>
+              <div class="legendBar"><em style="width:${Math.max(3,pct)}%"></em></div>
+              <b class="font-mono">${fmt(r.value)}</b>
+              <small>${pct.toFixed(1)}%</small>
+            </div>`;
+          }).join('')}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function netLineSvg(rows){
+    const W=640,H=240,L=48,R=22,T=26,B=42;
+    const values = rows.map(r=>Number(r.income||0)-Number(r.expense||0));
+    const maxAbs = Math.max(1,...values.map(v=>Math.abs(v)));
+    const mid = T+(H-T-B)/2, PH = H-T-B;
+    const step = (W-L-R)/Math.max(1,rows.length-1);
+    const pts = rows.map((r,i)=>{ const v = values[i]; return [L+i*step, mid-(v/maxAbs)*(PH/2), v, r]; });
+    const line = pts.map(p=>`${p[0]},${p[1]}`).join(' ');
+    return `<svg class="netLineSvg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Saldo neto mensual">
+      <line x1="${L}" y1="${mid}" x2="${W-R}" y2="${mid}" stroke="var(--line)" stroke-width="1.4" stroke-dasharray="5 5"/>
+      <polyline class="netLinePath" points="${line}" fill="none" stroke="#2563eb" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+      ${pts.map(([x,y,v,r])=>`<circle class="netDot ${v>=0?'positive':'negative'}" cx="${x}" cy="${y}" r="4"><title>${r.full} | Saldo: ${fmt(v)}</title></circle>`).join('')}
+      ${pts.map(([x,,,,r])=>`<text x="${x}" y="${H-16}" text-anchor="middle" class="axisText">${r?.label||''}</text>`).join('')}
+    </svg>`;
+  }
+
+  function topExpensesModern(){
+    const byCat={};
+    state.txs.filter(t=>t.tipo==='expense').forEach(t=>byCat[t.categoria]=(byCat[t.categoria]||0)+Number(t.monto||0));
+    const rows = Object.entries(byCat).sort((a,b)=>b[1]-a[1]).slice(0,6);
+    const max = Math.max(1,...rows.map(r=>r[1]));
+    return `<div class="p-5 rounded-2xl border" style="background:var(--card);border-color:var(--border);box-shadow:0 10px 34px rgba(15,23,42,.04)">
+      <div class="flex justify-between items-start gap-3 mb-4"><div><div class="text-sm font-bold mb-1">Top gastos</div><div class="text-sm" style="color:var(--muted-foreground)">Categorías con mayor salida de dinero.</div></div></div>
+      <div class="grid gap-3">
+        ${rows.length?rows.map(([name,value],i)=>`<div class="topExpenseRow" style="--delay:${i*70}ms">
+          <div class="flex justify-between gap-3 text-sm font-extrabold mb-1.5"><span>${iconFor(name)} ${esc(name)}</span><b class="font-mono">${fmt(value)}</b></div>
+          <div class="topExpenseBar"><i style="--w:${Math.max(4,value/max*100)}%;background:${CHART_COLORS[i%CHART_COLORS.length]}"></i></div>
+        </div>`).join(''):'<div class="text-center py-6" style="color:var(--muted-foreground)">Sin gastos registrados</div>'}
+      </div>
+    </div>`;
+  }
+
+  /* === Visual Analysis Panel === */
+  function animatedIndicatorsPanel(){
+    const s = stats();
+    const rows = monthlySummary(12);
+    const activeMonthly = activeMonthlyDebt();
+    const net = s.balance;
+    const maxMain = Math.max(1,s.income,s.expense,debt());
+    const ratioExpense = s.income>0 ? s.expense/s.income*100 : 0;
+    const ratioDebtMonthly = debt()>0 ? activeMonthly/debt()*100 : 0;
+    return `<section class="my-4 p-5 rounded-2xl border" style="background:var(--card);border-color:var(--line);box-shadow:var(--shadow)">
+      <div class="flex justify-between gap-4 items-start mb-4">
+        <div><h2 class="text-xl font-bold tracking-tight m-0">Análisis financiero visual</h2><p class="text-sm mt-1.5 m-0" style="color:var(--muted-foreground)">Indicadores clave con lectura rápida, barras proporcionales y distribución clara.</p></div>
+        <div class="flex gap-3 flex-wrap text-xs font-bold" style="color:var(--muted-foreground)">
+          <span class="inline-flex items-center gap-1.5"><i class="w-2 h-2 rounded-full inline-block" style="background:#21A67A"></i>Ingresos</span>
+          <span class="inline-flex items-center gap-1.5"><i class="w-2 h-2 rounded-full inline-block" style="background:#E24A5A"></i>Gastos</span>
+          <span class="inline-flex items-center gap-1.5"><i class="w-2 h-2 rounded-full inline-block" style="background:var(--blue)"></i>Deuda</span>
+        </div>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5 mb-3.5">
+        <article class="p-4 rounded-2xl border transition-all hover:-translate-y-0.5" style="border-color:var(--line);background:var(--card)"><span class="block text-xs font-extrabold mb-2.5" style="color:var(--muted-foreground)">Ingresos acumulados</span><b class="block font-mono text-2xl font-black tracking-tight" style="color:#21A67A">${fmt(s.income)}</b><div class="metricProgress metricProgress-income"><i style="--w:${clampPct(s.income/maxMain*100)}%"></i></div><small class="block text-xs font-bold mt-2" style="color:var(--muted-foreground)">Total registrado</small></article>
+        <article class="p-4 rounded-2xl border transition-all hover:-translate-y-0.5" style="border-color:var(--line);background:var(--card)"><span class="block text-xs font-extrabold mb-2.5" style="color:var(--muted-foreground)">Gastos acumulados</span><b class="block font-mono text-2xl font-black tracking-tight" style="color:#E24A5A">${fmt(s.expense)}</b><div class="metricProgress metricProgress-expense"><i style="--w:${clampPct(s.expense/maxMain*100)}%"></i></div><small class="block text-xs font-bold mt-2" style="color:var(--muted-foreground)">${ratioExpense.toFixed(1)}% de tus ingresos</small></article>
+        <article class="p-4 rounded-2xl border transition-all hover:-translate-y-0.5" style="border-color:var(--line);background:var(--card)"><span class="block text-xs font-extrabold mb-2.5" style="color:var(--muted-foreground)">Saldo neto</span><b class="block font-mono text-2xl font-black tracking-tight" style="color:${net>=0?'#21A67A':'#E24A5A'}">${fmt(net)}</b><div class="metricProgress metricProgress-${net>=0?'positive':'negative'}"><i style="--w:${clampPct(Math.abs(net)/Math.max(1,s.income)*100)}%"></i></div><small class="block text-xs font-bold mt-2" style="color:var(--muted-foreground)">${net>=0?'Resultado positivo':'Resultado negativo'}</small></article>
+        <article class="p-4 rounded-2xl border transition-all hover:-translate-y-0.5" style="border-color:var(--line);background:var(--card)"><span class="block text-xs font-extrabold mb-2.5" style="color:var(--muted-foreground)">Deuda mensual activa</span><b class="block font-mono text-2xl font-black tracking-tight" style="color:var(--blue)">${fmt(activeMonthly)}</b><div class="metricProgress metricProgress-debt"><i style="--w:${clampPct(ratioDebtMonthly)}%"></i></div><small class="block text-xs font-bold mt-2" style="color:var(--muted-foreground)">${fmt(debt())} deuda total</small></article>
+      </div>
+      <div class="grid grid-cols-1 lg:grid-cols-[1.2fr_0.8fr] gap-3.5">
+        <div class="p-5 rounded-2xl border" style="background:var(--card);border-color:var(--line);box-shadow:0 10px 34px rgba(15,23,42,.04)">
+          <div class="flex justify-between items-start gap-3 mb-4"><div><div class="text-sm font-bold mb-1">Saldo neto mensual</div><div class="text-sm" style="color:var(--muted-foreground)">Evolución del resultado: ingresos menos gastos.</div></div></div>
+          ${netLineSvg(rows)}
+        </div>
+        ${topExpensesModern()}
+      </div>
+    </section>`;
+  }
+
+  /* === Debt Panel === */
+  function recurrentDebtPanel(){
+    const loans = recurrentSummary(loanRecs()), fixed = recurrentSummary(fixedPaymentRecs()), cards = recurrentSummary(cardRecs());
+    const debtCard = (icon, title, sub, m1l, m1v, m2l, m2v, active, count, colorClass) =>
+      `<article class="p-4 rounded-2xl border flex flex-col justify-between transition-all hover:-translate-y-px" style="border-color:var(--line);background:var(--card)">
+        <div class="flex items-center gap-3 mb-4"><span class="w-10 h-10 rounded-xl grid place-items-center text-xl shrink-0" style="background:var(--card2)">${icon}</span><div><h3 class="m-0 text-base">${title}</h3><p class="m-0 mt-1 text-xs" style="color:var(--muted-foreground)">${sub}</p></div></div>
+        <div class="grid grid-cols-2 gap-2.5"><div class="p-3 rounded-xl" style="background:var(--card2)"><span class="block text-xs font-semibold mb-1.5" style="color:var(--muted-foreground)">${m1l}</span><b class="block font-mono text-xl">${m1v}</b></div><div class="p-3 rounded-xl" style="background:var(--card2)"><span class="block text-xs font-semibold mb-1.5" style="color:var(--muted-foreground)">${m2l}</span><b class="block font-mono text-xl">${m2v}</b></div></div>
+        <div class="flex justify-between gap-2.5 mt-3 pt-3 border-t text-xs font-bold" style="color:var(--muted-foreground);border-color:var(--line)"><span>${active} activos</span><span>${count} registrados</span></div>
+      </article>`;
+    return `<section class="my-4 p-5 rounded-2xl border" style="background:var(--card);border-color:var(--line);box-shadow:var(--shadow)">
+      <div class="flex justify-between items-center gap-4 mb-4"><div><h2 class="text-xl font-bold tracking-tight m-0">Deudas y pagos recurrentes</h2><p class="text-sm mt-1.5 m-0" style="color:var(--muted-foreground)">Separado por préstamos bancarios, pagos fijos mensuales y tarjetas.</p></div><button class="h-10 px-4 rounded-xl border font-bold text-sm" style="background:var(--card);color:var(--foreground);border-color:var(--border)" data-page="recurring">Ver recurrentes</button></div>
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-3.5">
+        ${debtCard('🏦','Préstamos / bancos','Deuda recurrente bancaria','Deuda mensual',fmt(loans.monthly),'Deuda total',fmt(loans.total),loans.active,loans.count)}
+        ${debtCard('📌','Pagos fijos mensuales','Servicios, suscripciones y cuotas fijas','Pago mensual',fmt(fixed.monthly),'Total pendiente',fmt(fixed.total),fixed.active,fixed.count)}
+        ${debtCard('💳','Tarjetas','Compras o pagos con tarjeta','Pago mensual',fmt(cards.monthly),'Deuda total',fmt(cards.total),cards.active,cards.count)}
+      </div>
+    </section>`;
+  }
+
+  /* === Dashboard === */
+  function dashboardPage(){
+    const s = stats();
+    const last = [...state.txs].sort((a,b)=>String(b.fecha).localeCompare(String(a.fecha))).slice(0,6);
+    const recent = last.length ? last.map(t=>{
+      const initials = String(t.categoria || 'TX').split(/\s+/).map(x=>x[0]).join('').slice(0,2).toUpperCase();
+      return `<div class="flex items-center gap-3.5 py-4 border-b last:border-0" style="border-color:var(--border)">
+        <div class="w-10 h-10 rounded-full grid place-items-center font-extrabold shrink-0" style="background:var(--muted);color:var(--foreground)">${esc(initials)}</div>
+        <div class="flex-1"><b>${esc(t.descripcion||t.categoria)}</b><div class="text-xs mt-0.5" style="color:var(--muted-foreground)">${esc(t.categoria)} · ${esc(t.fecha)}</div></div>
+        <b class="font-mono ${t.tipo==='income'?'text-green-500':'text-red-400'}">${t.tipo==='income'?'+':'-'}${fmt(t.monto)}</b>
+      </div>`;
+    }).join('') : '<div class="text-center py-10" style="color:var(--muted-foreground)">Sin movimientos recientes</div>';
+
+    return `<div class="flex items-center gap-4 mb-5">
+        <h1 class="text-3xl font-bold tracking-tight m-0">Dashboard</h1>
+        <a class="ml-auto h-10 px-4 rounded-xl font-bold text-sm inline-flex items-center justify-center" style="background:var(--primary);color:var(--primary-foreground)" href="./api/export.php" target="_blank">Download</a>
+      </div>
+      <div class="inline-flex items-center gap-0.5 p-1 rounded-xl mb-9 max-w-full overflow-x-auto" style="background:var(--muted)">
+        <button type="button" data-dash-tab="overview" class="border-0 text-base font-medium px-3 py-2 rounded-xl whitespace-nowrap ${state.dashboardTab==='overview'?'font-semibold':''}" style="${state.dashboardTab==='overview'?'background:var(--card);color:var(--foreground);box-shadow:0 1px 2px rgba(15,23,42,.08)':'background:transparent;color:var(--muted-foreground)'}">Overview</button>
+        <button type="button" data-dash-tab="analytics" class="border-0 text-base font-medium px-3 py-2 rounded-xl whitespace-nowrap ${state.dashboardTab==='analytics'?'font-semibold':''}" style="${state.dashboardTab==='analytics'?'background:var(--card);color:var(--foreground);box-shadow:0 1px 2px rgba(15,23,42,.08)':'background:transparent;color:var(--muted-foreground)'}">Analítica</button>
+        <button type="button" data-dash-tab="reports" class="border-0 text-base font-medium px-3 py-2 rounded-xl whitespace-nowrap ${state.dashboardTab==='reports'?'font-semibold':''}" style="${state.dashboardTab==='reports'?'background:var(--card);color:var(--foreground);box-shadow:0 1px 2px rgba(15,23,42,.08)':'background:transparent;color:var(--muted-foreground)'}">Reportes</button>
+      </div>
+      ${state.dashboardTab==='analytics' ? analyticsPageContent() : state.dashboardTab==='reports' ? reportsPageContent() : `
+        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-4 cards-responsive">
+          ${card('Saldo actual',fmt(s.balance),`${s.rate}% tasa de ahorro`,'balanceFeatured')}
+          ${card('Ingresos',fmt(s.income),'Total registrado')}
+          ${card('Gastos',fmt(s.expense),'Total registrado')}
+          ${card('Deuda total recurrente',fmt(debt()),`${fmt(activeMonthlyDebt())} deuda mensual activa`)}
+        </div>
+        ${animatedIndicatorsPanel()}
+        ${recurrentDebtPanel()}
+        <div class="grid grid-cols-1 lg:grid-cols-[1.25fr_0.75fr] gap-4 mb-4 grid-responsive">
+          ${monthlyBarChart()}
+          <div class="p-6 rounded-2xl border" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
+            <div class="text-sm font-bold mb-3">Transacciones recientes</div>
+            ${recent}
+          </div>
+        </div>
+        <div class="grid grid-cols-1 lg:grid-cols-[1.25fr_0.75fr] gap-4 grid-responsive">
+          ${expenseDonutChart()}
+          ${debtTypeChart()}
+        </div>
+      `}`;
+  }
+
+  /* Stubs for analytics/reports - similar structure */
+  function analyticsPageContent(){
+    const s = stats();
+    return `<div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-4 cards-responsive">
+      ${card('Saldo actual',fmt(s.balance),`${s.rate}% tasa de ahorro`,'balanceFeatured')}
+      ${card('Deuda pendiente',fmt(debt()),`${fmt(activeMonthlyDebt())} deuda mensual activa`)}
+    </div>
+    ${animatedIndicatorsPanel()}
+    ${recurrentDebtPanel()}
+    <div class="grid grid-cols-1 lg:grid-cols-[1.25fr_0.75fr] gap-4 mb-4 grid-responsive">${monthlyBarChart()}<div class="p-6 rounded-2xl border" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)"><div class="text-sm font-bold mb-3">Indicadores clave</div><div class="text-center py-6" style="color:var(--muted-foreground)">Sin datos suficientes</div></div></div>
+    <div class="grid grid-cols-1 lg:grid-cols-[1.25fr_0.75fr] gap-4 grid-responsive">${expenseDonutChart()}${debtTypeChart()}</div>`;
+  }
+  function monthlyRowsForReports(limit=12){ return monthlySummary(limit).map(r => ({...r, balance: Number(r.income||0)-Number(r.expense||0), savingRate: Number(r.income||0)>0?((Number(r.income||0)-Number(r.expense||0))/Number(r.income||0)*100):0 })); }
+  function reportsPageContent(){
+    const s = stats();
+    const rows = monthlyRowsForReports(12).filter(r => r.income || r.expense);
+    const byCat = {}; state.txs.filter(t=>t.tipo==='expense').forEach(t=>byCat[t.categoria]=(byCat[t.categoria]||0)+Number(t.monto||0));
+    const topCat = Object.entries(byCat).sort((a,b)=>b[1]-a[1])[0];
+    return `<div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-4 cards-responsive">
+        ${card('Saldo actual',fmt(s.balance),'Disponible según registros','balanceFeatured')}
+        ${card('Total ingresos',fmt(s.income),'Acumulado histórico')}
+        ${card('Total gastos',fmt(s.expense),'Acumulado histórico')}
+        ${card('Resultado neto',fmt(s.balance),s.balance>=0?'Superávit':'Déficit')}
+      </div>
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-4 grid-responsive">
+        <div class="p-5 rounded-2xl border" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)"><h3 class="m-0 mb-2.5 text-lg">Resumen ejecutivo</h3><p class="m-0 text-sm leading-relaxed" style="color:var(--muted-foreground)">El saldo actual es <b>${fmt(s.balance)}</b>. La tasa de ahorro registrada es <b>${s.rate}%</b>.</p></div>
+        <div class="p-5 rounded-2xl border" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)"><h3 class="m-0 mb-2.5 text-lg">Categoría crítica</h3><p class="m-0 text-sm leading-relaxed" style="color:var(--muted-foreground)">${topCat ? `La categoría con mayor gasto es <b>${esc(topCat[0])}</b>, con un acumulado de <b>${fmt(topCat[1])}</b>.` : 'Sin datos suficientes.'}</p></div>
+        <div class="p-5 rounded-2xl border" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)"><h3 class="m-0 mb-2.5 text-lg">Deuda</h3><p class="m-0 text-sm leading-relaxed" style="color:var(--muted-foreground)">La deuda total es <b>${fmt(debt())}</b>. Deuda mensual activa <b>${fmt(activeMonthlyDebt())}</b>.</p></div>
+      </div>
+      <div class="rounded-2xl border overflow-hidden" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
+        <div class="grid gap-2.5 p-4 text-xs font-bold border-b" style="grid-template-columns:1fr 1fr 1fr 1fr;color:var(--muted-foreground);background:var(--muted);border-color:var(--border)"><span>Mes</span><span>Ingresos</span><span>Gastos</span><span>Balance</span></div>
+        ${rows.length?rows.map(r=>`<div class="grid gap-2.5 p-4 text-sm border-b last:border-0" style="grid-template-columns:1fr 1fr 1fr 1fr;border-color:var(--border)"><span>${esc(r.full)}</span><span class="font-mono text-green-500">${fmt(r.income)}</span><span class="font-mono text-red-400">${fmt(r.expense)}</span><span class="font-mono">${fmt(r.balance)}</span></div>`).join(''):'<div class="text-center py-10" style="color:var(--muted-foreground)">Sin datos suficientes</div>'}
+      </div>`;
+  }
+
+  /* === Transactions Page === */
+  function transactionsPage(){
+    const arr = filteredTxs();
+    const mo = months();
+    return `<div class="flex justify-between items-center gap-3 mb-5 flex-wrap">
+        <h1 class="text-3xl font-bold tracking-tight m-0">Transacciones</h1>
+        <button class="h-10 px-4 rounded-xl font-bold text-sm inline-flex items-center justify-center" style="background:var(--primary);color:var(--primary-foreground)" data-open="tx">+ Nueva</button>
+      </div>
+      <div class="p-5 rounded-2xl border mb-5" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div><label>Buscar</label><input id="search" placeholder="Descripción..." value="${esc(state.search)}"></div>
+          <div><label>Tipo</label><select id="filterType"><option value="all" ${state.filterType==='all'?'selected':''}>Cualquier tipo</option><option value="income" ${state.filterType==='income'?'selected':''}>Solo ingresos</option><option value="expense" ${state.filterType==='expense'?'selected':''}>Solo gastos</option></select></div>
+          <div><label>Mes</label><select id="filterMonth"><option value="all" ${state.filterMonth==='all'?'selected':''}>Todos los meses</option>${mo.map(m=>`<option value="${m}" ${state.filterMonth===m?'selected':''}>${m}</option>`).join('')}</select></div>
+          <div><label>Categoría</label><select id="filterCategory"><option value="all" ${state.filterCategory==='all'?'selected':''}>Todas las categorías</option>${[...new Set(state.txs.map(t=>t.categoria))].sort().map(c=>`<option value="${esc(c)}" ${state.filterCategory===c?'selected':''}>${esc(c)}</option>`).join('')}</select></div>
+        </div>
+      </div>
+      <div class="overflow-x-auto rounded-xl border" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
+        <table class="w-full table-auto">
+          <thead>
+            <tr class="text-xs uppercase tracking-wider" style="background:var(--muted);color:var(--muted-foreground)">
+              <th class="py-3 px-4 text-left font-bold">Descripción</th>
+              <th class="py-3 px-4 text-left font-bold">Categoría</th>
+              <th class="py-3 px-4 text-left font-bold">Monto</th>
+              <th class="py-3 px-4 text-left font-bold">Fecha</th>
+              <th class="py-3 px-4 text-center font-bold">Acciones</th>
+            </tr>
+          </thead>
+          <tbody class="text-sm" style="color:var(--foreground)">
+            ${arr.length ? arr.map(t=>`
+              <tr class="border-b hover:bg-gray-50 dark:hover:bg-slate-800/50 transition-colors" style="border-color:var(--border)">
+                <td class="py-3 px-4 text-left">
+                  <div class="font-semibold text-sm">${esc(t.descripcion||t.categoria)}</div>
+                </td>
+                <td class="py-3 px-4 text-left">
+                  <div class="text-sm flex items-center gap-1.5"><span class="text-base">${iconFor(t.categoria)}</span> ${esc(t.categoria)}</div>
+                </td>
+                <td class="py-3 px-4 text-left font-mono text-sm font-semibold ${t.tipo==='income'?'text-green-500':'text-red-400'}">${t.tipo==='income'?'+':'-'}${fmt(t.monto)}</td>
+                <td class="py-3 px-4 text-left text-sm">${formatDateHuman(t.fecha)}</td>
+                <td class="py-3 px-4 text-center">
+                  <div class="flex items-center justify-center gap-1">
+                    <button class="w-7 h-7 rounded-lg border grid place-items-center transition-colors hover:bg-blue-50 hover:text-blue-600 hover:border-blue-300" style="border-color:var(--border);color:var(--foreground)" data-edit-tx="${t.id}" title="Editar"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg></button>
+                    <button class="w-7 h-7 rounded-lg border grid place-items-center transition-colors hover:bg-red-50 hover:text-red-500 hover:border-red-300" style="border-color:var(--border);color:var(--foreground)" data-del-tx="${t.id}" title="Eliminar"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg></button>
+                  </div>
+                </td>
+              </tr>
+            `).join('') : `<tr><td colspan="5" class="py-10 text-center text-sm" style="color:var(--muted-foreground)">Sin transacciones</td></tr>`}
+          </tbody>
+        </table>
+        ${arr.length ? `<div class="flex justify-between items-center px-4 py-3 border-t text-sm" style="border-color:var(--border);color:var(--muted-foreground)">
+          <span>Mostrando ${arr.length} transacción${arr.length!==1?'es':''}</span>
+        </div>` : ''}
+      </div>`;
+  }
+
+  /* === Credit cards panel === */
+  function creditCardsPanel(){
+    return `<div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-4 cards-responsive">
+      ${state.creditCards.map(c=>`<div class="p-5 rounded-2xl border" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow);border-left:4px solid ${esc(c.color||'#2F6BFF')}">
+        <div class="flex justify-between items-start gap-2 mb-3"><b class="text-sm">${esc(creditCardLabel(c))}</b></div>
+        <div class="text-xs" style="color:var(--muted-foreground)">Día pago: ${c.dia_pago} · Límite: ${fmt(c.limite_credito)}</div>
+        <div class="flex gap-1.5 mt-3"><button class="h-7 px-2 text-xs rounded-lg border font-bold" style="border-color:var(--border);background:var(--card);color:var(--foreground)" data-edit-credit-card="${c.id}">Editar</button><button class="h-7 px-2 text-xs rounded-lg border font-bold text-red-400" style="border-color:rgba(239,68,68,.25);background:rgba(239,68,68,.1)" data-del-credit-card="${c.id}">Eliminar</button></div>
+      </div>`).join('')}
+    </div>`;
+  }
+  function cardDebtSummaryPanel(){ return ''; }
+  function cardDebtFilterPanel(arr){
+    const cardOpts = [`<option value="all" ${state.cardDebtFilter==='all'?'selected':''}>Todas las tarjetas</option>`];
+    state.creditCards.forEach(c => cardOpts.push(`<option value="${c.id}" ${String(state.cardDebtFilter)===String(c.id)?'selected':''}>${esc(creditCardLabel(c))}</option>`));
+    if (manualCardDebtItems().length) cardOpts.push(`<option value="manual" ${state.cardDebtFilter==='manual'?'selected':''}>Sin tarjeta asignada</option>`);
+
+    return `<div class="p-5 rounded-2xl border mb-4" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div><label>Tarjeta asociada</label><select id="cardDebtFilter">${cardOpts.join('')}</select></div>
+        <div><label>Estado</label><select id="cardDebtStatusFilter"><option value="all" ${state.cardDebtStatusFilter==='all'?'selected':''}>Todos los estados</option><option value="pending" ${state.cardDebtStatusFilter==='pending'?'selected':''}>Pendiente</option><option value="next_month" ${state.cardDebtStatusFilter==='next_month'?'selected':''}>Vence próximo mes</option><option value="overdue" ${state.cardDebtStatusFilter==='overdue'?'selected':''}>Vencido</option><option value="paid" ${state.cardDebtStatusFilter==='paid'?'selected':''}>Pagado completo</option></select></div>
+      </div>
+    </div>`;
+  }
+  function cardDebtThreeMonthPanel(arr){ return ''; }
+
+  /* === Recurring page === */
+  function recurrentFilterPanel(arr){
+    return `<div class="p-5 rounded-2xl border mb-4" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)"><div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div><label>Filtrar por tipo</label><select id="recurrentKindFilter"><option value="all" ${state.recurrentKindFilter==='all'?'selected':''}>Todos</option><option value="creditcard" ${state.recurrentKindFilter==='creditcard'?'selected':''}>Tarjetas</option><option value="loan" ${state.recurrentKindFilter==='loan'?'selected':''}>Bancos / préstamos</option><option value="subscription" ${state.recurrentKindFilter==='subscription'?'selected':''}>Pagos fijos</option></select></div>
+      <div><label>Detalle</label><select id="recurrentEntityFilter">${recurrentDetailOptions(state.recurrentKindFilter || 'all')}</select></div>
+    </div></div>`;
+  }
+  function recurrentDetailOptions(kind){
+    if(kind==='creditcard'){ const opts=[`<option value="all" ${state.recurrentEntityFilter==='all'?'selected':''}>Todas las tarjetas</option>`]; state.creditCards.forEach(c=>opts.push(`<option value="${c.id}" ${String(state.recurrentEntityFilter)===String(c.id)?'selected':''}>${esc(creditCardLabel(c))}</option>`)); if(manualCardDebtItems().length) opts.push(`<option value="manual" ${state.recurrentEntityFilter==='manual'?'selected':''}>Sin tarjeta asignada</option>`); return opts.join(''); }
+    if(kind==='loan'){ const opts=[`<option value="all" ${state.recurrentEntityFilter==='all'?'selected':''}>Todos los bancos</option>`]; state.banks.forEach(b=>opts.push(`<option value="${b.id}" ${String(state.recurrentEntityFilter)===String(b.id)?'selected':''}>${esc(b.nombre)}</option>`)); opts.push(`<option value="manual" ${state.recurrentEntityFilter==='manual'?'selected':''}>Sin banco asignado</option>`); return opts.join(''); }
+    return `<option value="all" selected>Todos</option>`;
+  }
+  function recurrentFilteredItems(){
+    let arr = [...state.recs]; const kind = state.recurrentKindFilter || 'all'; const detail = state.recurrentEntityFilter || 'all';
+    if(kind !== 'all') arr = arr.filter(r=>r.tipo === kind);
+    if(kind === 'creditcard' && detail !== 'all'){ if(detail === 'manual') arr = arr.filter(r=>!r.tarjeta_id); else arr = arr.filter(r=>recBelongsToCard(r, detail)); }
+    if(kind === 'loan' && detail !== 'all'){ if(detail === 'manual') arr = arr.filter(r=>!r.banco_id && !r.banco_nombre); else arr = arr.filter(r=>String(r.banco_id || '') === String(detail)); }
+    return arr;
+  }
+
+  function recurringPage(onlyCard){
+    const arr = onlyCard ? cardDebtFilteredItems() : recurrentFilteredItems();
+    const title = onlyCard ? 'Tarjetas de crédito' : 'Gastos recurrentes';
+    const actions = onlyCard
+      ? `<div class="flex gap-2 flex-wrap"><button class="h-10 px-4 rounded-xl border font-bold text-sm" style="background:var(--card);color:var(--foreground);border-color:var(--border)" data-open="credit-card">+ Nueva tarjeta</button><button class="h-10 px-4 rounded-xl font-bold text-sm" style="background:var(--primary);color:var(--primary-foreground)" data-open="card">+ Nueva deuda</button></div>`
+      : `<button class="h-10 px-4 rounded-xl font-bold text-sm" style="background:var(--primary);color:var(--primary-foreground)" data-open="rec">+ Nuevo</button>`;
+
+    /* --- Card debt table (for Tarjetas page) --- */
+    function cardDebtTable(items){
+      if(!items.length) return `<div class="p-6 rounded-2xl border text-center" style="background:var(--card);border-color:var(--border);color:var(--muted-foreground)">Sin deudas registradas</div>`;
+      const rows = items.map(r=>{
+        const pct=Math.round((Number(r.cuotas_pagadas||0)/Number(r.cuotas_total||1))*100);
+        const rem=Math.max(0,Number(r.cuotas_total||0)-Number(r.cuotas_pagadas||0))*Number(r.cuota_mensual||0);
+        const done=Number(r.cuotas_pagadas||0)>=Number(r.cuotas_total||0);
+        const cardLabel=r.tarjeta_nombre?`${r.tarjeta_nombre}${r.tarjeta_ultimos4?' •••• '+r.tarjeta_ultimos4:''}`:creditCardNameById(r.tarjeta_id);
+        const due = nextRecDueDate(r);
+        const dueText = done ? 'Completado' : formatDateHuman(due);
+        const statusColor = done ? 'bg-green-100 text-green-700' : (due && parseLocal(due) < parseLocal(today()) ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700');
+        const statusLabel = done ? 'Pagado' : (due && parseLocal(due) < parseLocal(today()) ? 'Vencido' : 'Activo');
+        return `<tr class="border-b hover:bg-gray-50 dark:hover:bg-slate-800/50 transition-colors" style="border-color:var(--border)">
+          <td class="py-3 px-4 text-left">
+            <div class="font-semibold text-sm">💳 ${esc(r.nombre)}</div>
+            <div class="text-xs mt-0.5" style="color:var(--muted-foreground)">${esc(r.categoria)}</div>
+          </td>
+          <td class="py-3 px-4 text-left text-xs" style="color:var(--muted-foreground)">${esc(cardLabel)}</td>
+          <td class="py-3 px-4 text-left text-sm">${dueText}</td>
+          <td class="py-3 px-4 text-left font-mono text-sm font-semibold">${fmt(r.cuota_mensual)}</td>
+          <td class="py-3 px-4 text-left font-mono text-sm font-semibold">${fmt(rem)}</td>
+          <td class="py-3 px-4 text-left">
+            <div class="flex items-center gap-2">
+              <div class="w-20 h-2 rounded-full overflow-hidden" style="background:var(--muted)"><div class="h-full rounded-full transition-all" style="width:${Math.min(100,pct)}%;background:var(--violet)"></div></div>
+              <span class="text-xs font-bold whitespace-nowrap">${r.cuotas_pagadas}/${r.cuotas_total}</span>
+            </div>
+          </td>
+          <td class="py-3 px-4 text-left">
+            <span class="inline-block px-2 py-0.5 rounded-md text-xs font-bold ${statusColor}">${statusLabel}</span>
+          </td>
+          <td class="py-3 px-4 text-center">
+            <div class="flex items-center justify-center gap-1">
+              ${!done?`<button class="w-7 h-7 rounded-lg border grid place-items-center transition-colors hover:bg-green-50 hover:text-green-600 hover:border-green-300" style="border-color:var(--border);color:var(--foreground)" data-pay-rec="${r.id}" title="Pagar cuota"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></button>`:''}
+              ${r.cuotas_pagadas>0?`<button class="w-7 h-7 rounded-lg border grid place-items-center transition-colors hover:bg-amber-50 hover:text-amber-600 hover:border-amber-300" style="border-color:var(--border);color:var(--foreground)" data-unpay-rec="${r.id}" title="Desmarcar cuota"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg></button>`:''}
+              <button class="w-7 h-7 rounded-lg border grid place-items-center transition-colors hover:bg-blue-50 hover:text-blue-600 hover:border-blue-300" style="border-color:var(--border);color:var(--foreground)" data-edit-rec="${r.id}" title="Editar"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg></button>
+              <button class="w-7 h-7 rounded-lg border grid place-items-center transition-colors hover:bg-red-50 hover:text-red-500 hover:border-red-300" style="border-color:var(--border);color:var(--foreground)" data-del-rec="${r.id}" title="Eliminar"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg></button>
+            </div>
+          </td>
+        </tr>`;
+      }).join('');
+      return `<div class="overflow-x-auto rounded-xl border" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
+        <table class="w-full table-auto">
+          <thead>
+            <tr class="text-xs uppercase tracking-wider" style="background:var(--muted);color:var(--muted-foreground)">
+              <th class="py-3 px-4 text-left font-bold">Nombre</th>
+              <th class="py-3 px-4 text-left font-bold">Tarjeta</th>
+              <th class="py-3 px-4 text-left font-bold">Vencimiento</th>
+              <th class="py-3 px-4 text-left font-bold">Cuota</th>
+              <th class="py-3 px-4 text-left font-bold">Saldo</th>
+              <th class="py-3 px-4 text-left font-bold">Progreso</th>
+              <th class="py-3 px-4 text-left font-bold">Estado</th>
+              <th class="py-3 px-4 text-center font-bold">Acciones</th>
+            </tr>
+          </thead>
+          <tbody class="text-sm" style="color:var(--foreground)">${rows}</tbody>
+        </table>
+        <div class="flex justify-between items-center px-4 py-3 border-t text-sm" style="border-color:var(--border);color:var(--muted-foreground)">
+          <span>Mostrando ${items.length} deuda${items.length!==1?'s':''}</span>
+          <span class="font-mono font-bold" style="color:var(--foreground)">Total pendiente: ${fmt(items.reduce((s,r)=>s+Math.max(0,Number(r.cuotas_total||0)-Number(r.cuotas_pagadas||0))*Number(r.cuota_mensual||0),0))}</span>
+        </div>
+      </div>`;
+    }
+
+    /* --- Recurring cards (for Recurrentes page) --- */
+    function recurrentCardList(items){
+      if(!items.length) return `<div class="p-6 rounded-2xl border text-center" style="background:var(--card);border-color:var(--border);color:var(--muted-foreground)">Sin registros</div>`;
+      const rows = items.map(r=>{
+        const pct=Math.round((Number(r.cuotas_pagadas||0)/Number(r.cuotas_total||1))*100);
+        const rem=Math.max(0,Number(r.cuotas_total||0)-Number(r.cuotas_pagadas||0))*Number(r.cuota_mensual||0);
+        const done=Number(r.cuotas_pagadas||0)>=Number(r.cuotas_total||0);
+        const cardLabel=r.tipo==='creditcard'?(r.tarjeta_nombre?`${r.tarjeta_nombre}${r.tarjeta_ultimos4?' •••• '+r.tarjeta_ultimos4:''}`:creditCardNameById(r.tarjeta_id)):'';
+        const bankLabel=r.tipo==='loan'?loanBankLabel(r):'';
+        const detailLabel=r.tipo==='creditcard'?cardLabel:(r.tipo==='loan'?bankLabel:'Pago fijo');
+        const due = nextRecDueDate(r);
+        const dueText = done ? 'Completado' : formatDateHuman(due);
+        const icon = r.tipo==='creditcard'?'💳':r.tipo==='subscription'?'📌':'🏦';
+        const statusColor = done ? 'bg-green-100 text-green-700' : (due && parseLocal(due) < parseLocal(today()) ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700');
+        const statusLabel = done ? 'Pagado' : (due && parseLocal(due) < parseLocal(today()) ? 'Vencido' : 'Activo');
+
+        return `<tr class="border-b hover:bg-gray-50 dark:hover:bg-slate-800/50 transition-colors" style="border-color:var(--border)">
+          <td class="py-3 px-4 text-left">
+            <div class="font-semibold text-sm">${icon} ${esc(r.nombre)}</div>
+            <div class="text-xs mt-0.5" style="color:var(--muted-foreground)">${esc(r.categoria)}${r.notas?' · '+esc(r.notas):''}</div>
+          </td>
+          <td class="py-3 px-4 text-left text-xs" style="color:var(--muted-foreground)">${esc(detailLabel)}</td>
+          <td class="py-3 px-4 text-left text-sm">${dueText}</td>
+          <td class="py-3 px-4 text-left font-mono text-sm font-semibold">${fmt(r.cuota_mensual)}</td>
+          <td class="py-3 px-4 text-left font-mono text-sm font-semibold">${fmt(rem)}</td>
+          <td class="py-3 px-4 text-left">
+            <div class="flex items-center gap-2">
+              <div class="w-20 h-2 rounded-full overflow-hidden" style="background:var(--muted)"><div class="h-full rounded-full transition-all" style="width:${Math.min(100,pct)}%;background:${r.tipo==='creditcard'?'var(--violet)':'var(--blue)'}"></div></div>
+              <span class="text-xs font-bold whitespace-nowrap">${r.cuotas_pagadas}/${r.cuotas_total}</span>
+            </div>
+          </td>
+          <td class="py-3 px-4 text-left">
+            <span class="inline-block px-2 py-0.5 rounded-md text-xs font-bold ${statusColor}">${statusLabel}</span>
+          </td>
+          <td class="py-3 px-4 text-center">
+            <div class="flex items-center justify-center gap-1">
+              ${!done?`<button class="w-7 h-7 rounded-lg border grid place-items-center transition-colors hover:bg-green-50 hover:text-green-600 hover:border-green-300" style="border-color:var(--border);color:var(--foreground)" data-pay-rec="${r.id}" title="Pagar cuota"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></button>`:''}
+              ${r.cuotas_pagadas>0?`<button class="w-7 h-7 rounded-lg border grid place-items-center transition-colors hover:bg-amber-50 hover:text-amber-600 hover:border-amber-300" style="border-color:var(--border);color:var(--foreground)" data-unpay-rec="${r.id}" title="Desmarcar cuota"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg></button>`:''}
+              <button class="w-7 h-7 rounded-lg border grid place-items-center transition-colors hover:bg-blue-50 hover:text-blue-600 hover:border-blue-300" style="border-color:var(--border);color:var(--foreground)" data-edit-rec="${r.id}" title="Editar"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg></button>
+              <button class="w-7 h-7 rounded-lg border grid place-items-center transition-colors hover:bg-red-50 hover:text-red-500 hover:border-red-300" style="border-color:var(--border);color:var(--foreground)" data-del-rec="${r.id}" title="Eliminar"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg></button>
+            </div>
+          </td>
+        </tr>`;
+      }).join('');
+
+      return `<div class="overflow-x-auto rounded-xl border" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
+        <table class="w-full table-auto">
+          <thead>
+            <tr class="text-xs uppercase tracking-wider" style="background:var(--muted);color:var(--muted-foreground)">
+              <th class="py-3 px-4 text-left font-bold">Nombre</th>
+              <th class="py-3 px-4 text-left font-bold">Detalle</th>
+              <th class="py-3 px-4 text-left font-bold">Vencimiento</th>
+              <th class="py-3 px-4 text-left font-bold">Cuota</th>
+              <th class="py-3 px-4 text-left font-bold">Saldo</th>
+              <th class="py-3 px-4 text-left font-bold">Progreso</th>
+              <th class="py-3 px-4 text-left font-bold">Estado</th>
+              <th class="py-3 px-4 text-center font-bold">Acciones</th>
+            </tr>
+          </thead>
+          <tbody class="text-sm" style="color:var(--foreground)">${rows}</tbody>
+        </table>
+        <div class="flex justify-between items-center px-4 py-3 border-t text-sm" style="border-color:var(--border);color:var(--muted-foreground)">
+          <span>Mostrando ${items.length} registro${items.length!==1?'s':''}</span>
+          <span class="font-mono font-bold" style="color:var(--foreground)">Total pendiente: ${fmt(items.reduce((s,r)=>s+Math.max(0,Number(r.cuotas_total||0)-Number(r.cuotas_pagadas||0))*Number(r.cuota_mensual||0),0))}</span>
+        </div>
+      </div>`;
+    }
+
+    return `<div class="flex justify-between items-center gap-3 mb-5 flex-wrap"><h1 class="text-3xl font-bold tracking-tight m-0">${title}</h1>${actions}</div>
+      ${onlyCard ? creditCardsPanel() : ''}
+      ${onlyCard ? cardDebtFilterPanel(arr) : recurrentFilterPanel(arr)}
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4 cards-responsive">
+        ${card('Deuda total',fmt(debt(arr)),'Total pendiente')}
+        ${card('Deuda mensual',fmt(activeMonthlyDebt(arr)),'Cuotas activas')}
+        ${card('Activos',String(arr.filter(r=>r.cuotas_pagadas<r.cuotas_total).length),'Registros vigentes')}
+      </div>
+      ${onlyCard ? cardDebtTable(arr) : recurrentCardList(arr)}`;
+  }
+
+  /* === Categories === */
+  function categoriesPage(){
+    const inc=catsBy('income'), exp=catsBy('expense');
+    const list = (arr)=>arr.map(c=>`<div class="flex justify-between items-center p-3.5 border-b last:border-0 text-sm" style="border-color:var(--border)"><span>${esc(c.icono)} ${esc(c.nombre)}</span><button class="w-8 h-8 rounded-xl border grid place-items-center" style="border-color:var(--border);background:var(--card);color:var(--foreground)" data-del-cat="${c.id}">🗑</button></div>`).join('');
+    return `<div class="flex justify-between items-center gap-3 mb-5 flex-wrap"><h1 class="text-3xl font-bold tracking-tight m-0">Categorías</h1><button class="h-10 px-4 rounded-xl font-bold text-sm" style="background:var(--primary);color:var(--primary-foreground)" data-open="cat">+ Nueva categoría</button></div>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 grid-responsive">
+        <div class="rounded-2xl border overflow-hidden" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)"><div class="p-3.5 text-xs font-bold border-b" style="background:var(--muted);color:var(--muted-foreground);border-color:var(--border)">Ingresos</div>${inc.length?list(inc):'<div class="text-center py-10" style="color:var(--muted-foreground)">Sin categorías</div>'}</div>
+        <div class="rounded-2xl border overflow-hidden" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)"><div class="p-3.5 text-xs font-bold border-b" style="background:var(--muted);color:var(--muted-foreground);border-color:var(--border)">Gastos</div>${exp.length?list(exp):'<div class="text-center py-10" style="color:var(--muted-foreground)">Sin categorías</div>'}</div>
+      </div>`;
+  }
+
+  /* === Settings === */
+  function settingsPage(){
+    return `<div class="flex justify-between items-center gap-3 mb-5"><h1 class="text-3xl font-bold tracking-tight m-0">Ajustes</h1></div><div class="p-6 rounded-2xl border" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)"><h3 class="m-0 mb-3">Cuenta</h3><p class="m-0 mb-1"><b>Usuario:</b> ${esc(state.user.nombre)}</p><p class="m-0 mb-1"><b>Correo:</b> ${esc(state.user.email)}</p><p class="m-0 text-sm" style="color:var(--muted-foreground)">Los datos están guardados por usuario en MySQL.</p><button class="mt-4 h-10 px-4 rounded-xl border font-bold text-sm" style="background:var(--card);color:var(--foreground);border-color:var(--border)" id="reloadData">Recargar datos</button></div>`;
+  }
+
+  /* === Chart.js Doughnuts Renderer === */
+  function renderChartJsDoughnuts(){
+    const canvases = document.querySelectorAll('[data-chartjs-doughnut]');
+    if(!canvases.length) return;
+    if(!window.Chart){ canvases.forEach(canvas=>{ const wrap = canvas.closest('.chartJsCanvasBox'); if(wrap && !wrap.querySelector('.chartJsFallback')) wrap.insertAdjacentHTML('beforeend','<div class="chartJsFallback">No se pudo cargar Chart.js.</div>'); }); return; }
+    const centerTextPlugin = { id:'levelupCenterText', afterDraw(chart){ const opts = chart.options.plugins?.levelupCenterText; if(!opts) return; const {ctx, chartArea} = chart; if(!chartArea) return; const x=(chartArea.left+chartArea.right)/2, y=(chartArea.top+chartArea.bottom)/2; ctx.save(); ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillStyle=opts.color||'#0f172a'; ctx.font='800 18px system-ui,sans-serif'; ctx.fillText(opts.title||'',x,y-8); ctx.fillStyle=opts.subColor||'#64748b'; ctx.font='700 11px system-ui,sans-serif'; ctx.fillText(opts.subtitle||'',x,y+13); ctx.restore(); } };
+    if(!Chart.registry.plugins.get('levelupCenterText')) Chart.register(centerTextPlugin);
+    canvases.forEach(canvas=>{
+      const existing = Chart.getChart(canvas); if(existing) existing.destroy();
+      const payload = JSON.parse(canvas.dataset.chartjsDoughnut || '{}');
+      const total = (payload.values||[]).reduce((a,b)=>a+Number(b||0),0);
+      new Chart(canvas.getContext('2d'), { type:'doughnut', data:{ labels:payload.labels||[], datasets:[{ data:payload.values||[], backgroundColor:payload.colors||[], borderColor:'#ffffff', borderWidth:4, borderRadius:12, spacing:3, hoverOffset:16 }] }, options:{ responsive:true, maintainAspectRatio:false, cutout:'64%', radius:'92%', animation:{animateRotate:true,animateScale:true,duration:900,easing:'easeOutQuart'}, plugins:{ legend:{display:false}, tooltip:{ enabled:true, backgroundColor:'#0f172a', titleColor:'#fff', bodyColor:'#fff', borderColor:'rgba(255,255,255,.16)', borderWidth:1, padding:12, displayColors:true, callbacks:{ label(ctx){ const val=Number(ctx.raw||0); const pct=total?(val/total*100).toFixed(1):'0.0'; return ` ${ctx.label}: ${fmt(val)} · ${pct}%`; } } }, levelupCenterText:{ title:payload.center||fmt(total), subtitle:payload.subtitle||'', color:'#0f172a', subColor:'#64748b' } }, onHover(evt,elements){ evt.native.target.style.cursor=elements.length?'pointer':'default'; } } });
+    });
+  }
+
+  /* === Bind Events === */
+  function bind(){
+    $$('.navBtn,[data-page]').forEach(b=>{ if(b.dataset && b.dataset.page) b.onclick=()=>{ state.mobileMenuOpen=false; setPage(b.dataset.page); }; });
+    $$('[data-dash-tab]').forEach(b=>b.onclick=()=>{state.dashboardTab=b.dataset.dashTab; render();});
+    $$('#collapseBtn,#collapseBtnTop').forEach(btn=>btn?.addEventListener('click',()=>{state.sidebarCollapsed=!state.sidebarCollapsed;localStorage.setItem('levelup_sidebar',state.sidebarCollapsed?'1':'0');render();}));
+    $('#collapseBtnMobileAlt')?.addEventListener('click',()=>{ state.mobileMenuOpen=!state.mobileMenuOpen; render(); });
+    document.addEventListener('click',(event)=>{ if(event.target.closest('#mobileBackdrop')){ state.mobileMenuOpen=false; render(); } },{once:true});
+    $('#themeBtn')?.addEventListener('click',()=>{state.theme=state.theme==='dark'?'light':'dark';localStorage.setItem('fp_theme',state.theme);render();});
+    $('#logoutBtn')?.addEventListener('click',logout); $('#logoutBtn2')?.addEventListener('click',logout);
+    $$('#reloadData').forEach(btn=>btn?.addEventListener('click',async()=>{await loadAll();render();toast('Datos recargados');}));
+    $$('[data-open]').forEach(b=>b.onclick=()=>openModal(b.dataset.open));
+    $('#search')?.addEventListener('input',e=>{state.search=e.target.value; render();});
+    $('#filterMonth')?.addEventListener('change',e=>{state.filterMonth=e.target.value; render();});
+    $('#filterType')?.addEventListener('change',e=>{state.filterType=e.target.value; render();});
+    $('#filterCategory')?.addEventListener('change',e=>{state.filterCategory=e.target.value; render();});
+    $$('[data-edit-tx]').forEach(b=>b.onclick=()=>openTxModal(state.txs.find(x=>x.id==b.dataset.editTx)));
+    $$('[data-del-tx]').forEach(b=>b.onclick=()=>del('transactions.php', b.dataset.delTx));
+    $$('[data-del-cat]').forEach(b=>b.onclick=()=>del('categories.php', b.dataset.delCat));
+    $$('[data-edit-rec]').forEach(b=>b.onclick=()=>openRecModal(state.recs.find(x=>x.id==b.dataset.editRec)));
+    $$('[data-edit-credit-card]').forEach(b=>b.onclick=()=>openCreditCardModal(state.creditCards.find(x=>x.id==b.dataset.editCreditCard)));
+    $$('[data-del-credit-card]').forEach(b=>b.onclick=()=>del('credit_cards.php', b.dataset.delCreditCard));
+    $('#cardDebtFilter')?.addEventListener('change', e=>{ state.cardDebtFilter=e.target.value; render(); });
+    $('#cardDebtStatusFilter')?.addEventListener('change', e=>{ state.cardDebtStatusFilter=e.target.value; render(); });
+    $('#recurrentKindFilter')?.addEventListener('change', e=>{ state.recurrentKindFilter=e.target.value; state.recurrentEntityFilter='all'; render(); });
+    $('#recurrentEntityFilter')?.addEventListener('change', e=>{ state.recurrentEntityFilter=e.target.value; render(); });
+    $$('[data-del-rec]').forEach(b=>b.onclick=()=>del('recurring.php', b.dataset.delRec));
+    $$('[data-pay-rec]').forEach(b=>b.onclick=()=>payRec(b.dataset.payRec));
+    $$('[data-unpay-rec]').forEach(b=>b.onclick=()=>unpayRec(b.dataset.unpayRec));
+    $$('.actionsMenuBtn').forEach(btn=>btn.addEventListener('click',(e)=>{ e.stopPropagation(); const menu=$(`#${btn.dataset.menuId}`); if(menu){ const vis=menu.style.display!=='none'; $$('.actionsMenu').forEach(m=>m.style.display='none'); menu.style.display=vis?'none':'block'; } }));
+    document.addEventListener('click',()=>$$('.actionsMenu').forEach(m=>m.style.display='none'));
+    bindAuth();
+  }
+
+  function bindAuth(){
+    const form = $('#authForm'); if(!form) return;
+    let mode='login';
+    const tabLogin=$('#tabLogin'), tabRegister=$('#tabRegister'), nameBox=$('#nameBox'), msg=$('#authMsg');
+    tabLogin?.addEventListener('click',()=>{ mode='login'; tabLogin.style.background='var(--card)'; tabLogin.style.color='var(--foreground)'; tabLogin.style.boxShadow='0 1px 2px rgba(15,23,42,.08)'; tabRegister.style.background='transparent'; tabRegister.style.color='var(--muted-foreground)'; tabRegister.style.boxShadow='none'; nameBox?.classList.add('hidden'); form.querySelector('[type=submit]').textContent='Ingresar'; });
+    tabRegister?.addEventListener('click',()=>{ mode='register'; tabRegister.style.background='var(--card)'; tabRegister.style.color='var(--foreground)'; tabRegister.style.boxShadow='0 1px 2px rgba(15,23,42,.08)'; tabLogin.style.background='transparent'; tabLogin.style.color='var(--muted-foreground)'; tabLogin.style.boxShadow='none'; nameBox?.classList.remove('hidden'); form.querySelector('[type=submit]').textContent='Crear cuenta'; });
+    form.onsubmit=async(e)=>{
+      e.preventDefault();
+      const fd=Object.fromEntries(new FormData(form).entries());
+      const btn = form.querySelector('button[type=submit]');
+      try{
+        await withLoading(btn, async()=>{
+          const res = await api(`auth.php?action=${mode}`,{method:'POST',body:JSON.stringify(fd)});
+          state.user=res.user; state.csrf=res.csrf;
+          await loadAll(); render();
+        });
+      }catch(err){ msg.innerHTML=`<div class="px-3 py-2.5 rounded-xl text-sm border bg-red-500/10 border-red-500/25 text-red-400">${esc(err.message)}</div>`; }
+    };
+  }
+  async function logout(){ try{ await api('auth.php?action=logout',{method:'POST',body:'{}'}); }catch(e){} state.user=null; state.txs=[]; state.cats=[]; state.recs=[]; state.creditCards=[]; render(); }
+
+  /* === Modals === */
+  function modal(html){ const wrap=document.createElement('div'); wrap.className='fixed inset-0 grid place-items-center p-4 z-[100]'; wrap.style.background='rgba(0,0,0,.58)'; wrap.innerHTML=`<div class="w-full max-w-xl max-h-[90vh] overflow-auto rounded-2xl p-5 border" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">${html}</div>`; wrap.onmousedown=e=>{if(e.target===wrap)wrap.remove();}; document.body.appendChild(wrap); return wrap; }
+  function customConfirm(opts){
+    const o = (typeof opts==='string') ? {message:opts} : (opts||{});
+    return new Promise(resolve => {
+      const m = modal(`<div class="flex justify-between items-center mb-4"><h3 class="m-0">${esc(o.title||'Confirmar acción')}</h3><button class="w-8 h-8 rounded-xl border grid place-items-center" style="border-color:var(--border);background:var(--card)" data-close>×</button></div><p class="m-0 mb-4 text-sm leading-relaxed" style="color:var(--muted-foreground)">${esc(o.message||'')}</p><div class="flex gap-2.5 justify-end"><button type="button" class="h-10 px-4 rounded-xl border font-bold text-sm" style="background:var(--card);color:var(--foreground);border-color:var(--border)" data-cancel>${esc(o.cancelText||'Cancelar')}</button><button type="button" class="h-10 px-4 rounded-xl font-bold text-sm ${o.danger?'':'text-white'}" style="background:${o.danger?'rgba(239,68,68,.1)':'var(--primary)'};color:${o.danger?'var(--destructive)':'var(--primary-foreground)'};${o.danger?'border:1px solid rgba(239,68,68,.25)':''}" data-ok>${esc(o.confirmText||'Confirmar')}</button></div>`);
+      let resolved = false;
+      const cleanup = (val) => { if(resolved) return; resolved=true; m.remove(); resolve(val); };
+      $('[data-close]',m).onclick=()=>cleanup(false);
+      $('[data-cancel]',m).onclick=()=>cleanup(false);
+      $('[data-ok]',m).onclick=()=>cleanup(true);
+      m.addEventListener('mousedown',(e)=>{if(e.target===m)cleanup(false);});
+      setTimeout(()=>$('[data-ok]',m)?.focus(),50);
+      const onKey=(e)=>{ if(e.key==='Escape')cleanup(false); if(e.key==='Enter')cleanup(true); };
+      document.addEventListener('keydown',onKey,{once:false});
+    });
+  }
+  async function withLoading(btn, fn){
+    if(!btn) return await fn();
+    const original = btn.textContent; btn.disabled=true; btn.dataset.loading='1'; btn.textContent=btn.dataset.loadingText||'Procesando…';
+    try{ return await fn(); } finally{ btn.disabled=false; delete btn.dataset.loading; btn.textContent=original; }
+  }
+  function closeModal(){ $('.fixed.inset-0.grid')?.remove(); }
+  function openModal(type){ if(type==='tx') return openTxModal(); if(type==='card') return openRecModal(null,'creditcard'); if(type==='credit-card') return openCreditCardModal(); if(type==='rec') return openRecModal(); if(type==='cat') return openCatModal(); }
+
+  /* === Transaction Modal === */
+  function openTxModal(tx=null){
+    const income=catsBy('income'), expense=catsBy('expense'); const tipo=tx?.tipo||'expense';
+    const cardOptions = state.creditCards.map(c=>`<option value="${c.id}">${esc(creditCardLabel(c))}</option>`).join('');
+    const m=modal(`<div class="flex justify-between items-center mb-4"><h3 class="m-0">${tx?'Editar':'Nueva'} transacción</h3><button class="w-8 h-8 rounded-xl border grid place-items-center" style="border-color:var(--border);background:var(--card)" data-close>×</button></div><form id="txForm" class="grid gap-3">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3"><div><label>Tipo</label><select name="tipo"><option value="expense" ${tipo==='expense'?'selected':''}>Gasto</option><option value="income" ${tipo==='income'?'selected':''}>Ingreso</option></select></div><div><label>Categoría</label><select name="categoria"></select></div></div>
+      <div id="paymentMethodBox"><label>Forma de registro</label><select name="metodo_pago"><option value="cash">Pago inmediato / contado</option><option value="creditcard">Tarjeta de crédito</option></select></div>
+      <div id="creditPurchaseBox" class="hidden"><div class="px-3 py-2.5 rounded-xl text-sm border bg-green-500/10 border-green-500/25 text-green-500 mb-3">La compra con tarjeta se programará como deuda.</div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3"><div><label>Tarjeta</label><select name="tarjeta_id"><option value="">Selecciona tarjeta</option>${cardOptions}</select></div><div><label>Tipo de pago</label><select name="tipo_pago_tarjeta"><option value="direct">Pago directo próximo mes</option><option value="installments">En cuotas</option></select></div></div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3"><div id="installmentsBox" class="hidden"><label>Cuotas</label><input name="cuotas_tarjeta" type="number" min="2" value="2"></div><div><label>Primer pago</label><input name="fecha_primer_pago" type="date" value="${nextMonthDate()}"></div></div>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3"><div><label>Monto</label><input name="monto" type="number" step="0.01" min="0.01" required value="${tx?esc(tx.monto):''}"></div><div><label>Fecha</label><input name="fecha" type="date" required value="${esc(tx?.fecha||today())}"></div></div>
+      <div><label>Descripción</label><input name="descripcion" value="${esc(tx?.descripcion||'')}" placeholder="Ej: Almuerzo"></div><button class="h-10 rounded-xl font-bold" style="background:var(--primary);color:var(--primary-foreground)" type="submit">${tx?'Guardar':'Registrar'}</button></form>`);
+    const form=$('#txForm',m), catSel=form.categoria, paymentBox=$('#paymentMethodBox',m), creditBox=$('#creditPurchaseBox',m), installmentsBox=$('#installmentsBox',m);
+    function fill(){ const list=form.tipo.value==='income'?income:expense; catSel.innerHTML=list.map(c=>`<option ${tx?.categoria===c.nombre?'selected':''}>${esc(c.nombre)}</option>`).join('')||'<option>Otros gastos</option>'; syncCreditBox(); }
+    function syncCreditBox(){ const isExpense=form.tipo.value==='expense'&&!tx; paymentBox.classList.toggle('hidden',!isExpense); const isCard=isExpense&&form.metodo_pago.value==='creditcard'; creditBox.classList.toggle('hidden',!isCard); installmentsBox.classList.toggle('hidden',!(isCard&&form.tipo_pago_tarjeta.value==='installments')); if(isCard&&form.tarjeta_id.value) form.fecha_primer_pago.value=paymentDayDate(form.tarjeta_id.value,form.fecha.value||today()); }
+    form.tipo.onchange=fill; form.metodo_pago?.addEventListener('change',syncCreditBox); form.tipo_pago_tarjeta?.addEventListener('change',syncCreditBox); form.tarjeta_id?.addEventListener('change',syncCreditBox);
+    form.fecha?.addEventListener('change',()=>{ if(form.metodo_pago?.value==='creditcard'&&form.tarjeta_id?.value) form.fecha_primer_pago.value=paymentDayDate(form.tarjeta_id.value,form.fecha.value||today()); });
+    fill(); $('[data-close]',m).onclick=closeModal;
+    form.onsubmit=async(e)=>{ e.preventDefault(); const fd=Object.fromEntries(new FormData(form).entries()); fd.monto=Number(fd.monto); if(fd.tipo!=='expense'||tx) fd.metodo_pago='cash';
+      if(fd.metodo_pago==='creditcard'){ if(!state.creditCards.length){toast('Primero crea una tarjeta.','danger');return;} if(!fd.tarjeta_id){toast('Selecciona una tarjeta.','danger');return;} fd.tarjeta_id=Number(fd.tarjeta_id); fd.cuotas_tarjeta=fd.tipo_pago_tarjeta==='installments'?Number(fd.cuotas_tarjeta||0):1; if(fd.tipo_pago_tarjeta==='installments'&&fd.cuotas_tarjeta<2){toast('Mínimo 2 cuotas.','danger');return;} }
+      try{ const btn=e.target.querySelector('button[type=submit]'); await withLoading(btn,async()=>{ const res=await api(`transactions.php${tx?'?id='+tx.id:''}`,{method:tx?'PUT':'POST',body:JSON.stringify(fd)}); closeModal(); await loadAll(); render(); toast(res.scheduled_credit_card?'Compra programada como deuda de tarjeta':'Transacción guardada'); }); }catch(err){toast(err.message,'danger');} };
+  }
+
+  /* === Category Modal === */
+  function openCatModal(){
+    const m=modal(`<div class="flex justify-between items-center mb-4"><h3 class="m-0">Nueva categoría</h3><button class="w-8 h-8 rounded-xl border grid place-items-center" style="border-color:var(--border);background:var(--card)" data-close>×</button></div><form id="catForm" class="grid gap-3"><div class="grid grid-cols-1 sm:grid-cols-2 gap-3"><div><label>Tipo</label><select name="tipo"><option value="expense">Gasto</option><option value="income">Ingreso</option></select></div><div><label>Icono</label><input name="icono" maxlength="8" value="📦"></div></div><div><label>Nombre</label><input name="nombre" required placeholder="Ej: Mascota"></div><button class="h-10 rounded-xl font-bold" style="background:var(--primary);color:var(--primary-foreground)" type="submit">Agregar</button></form>`);
+    $('[data-close]',m).onclick=closeModal;
+    $('#catForm',m).onsubmit=async(e)=>{ e.preventDefault(); const fd=Object.fromEntries(new FormData(e.target).entries()); const btn=e.target.querySelector('button[type=submit]'); try{ await withLoading(btn,async()=>{ await api('categories.php',{method:'POST',body:JSON.stringify(fd)}); closeModal(); await loadAll(); render(); toast('Categoría creada'); }); }catch(err){toast(err.message,'danger');} };
+  }
+
+  /* === Credit Card Modal === */
+  function openCreditCardModal(card=null){
+    const colors = ['#2F6BFF','#21A67A','#E24A5A','#F2A81D','#7C5CFF','#00A6A6','#64748B'];
+    const m=modal(`<div class="flex justify-between items-center mb-4"><h3 class="m-0">${card?'Editar':'Nueva'} tarjeta de crédito</h3><button class="w-8 h-8 rounded-xl border grid place-items-center" style="border-color:var(--border);background:var(--card)" data-close>×</button></div><form id="creditCardForm" class="grid gap-3">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3"><div><label>Nombre</label><input name="nombre" required maxlength="120" value="${esc(card?.nombre||'')}" placeholder="Ej: Visa BCP"></div><div><label>Banco</label><input name="banco_nombre" maxlength="120" value="${esc(card?.banco_nombre||'')}" placeholder="Ej: BCP, BBVA"></div></div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3"><div><label>Últimos 4</label><input name="ultimos4" inputmode="numeric" maxlength="4" value="${esc(card?.ultimos4||'')}" placeholder="1234"></div><div><label>Día pago</label><input name="dia_pago" type="number" min="1" max="28" value="${esc(card?.dia_pago||'15')}"></div><div><label>Límite</label><input name="limite_credito" type="number" step="0.01" min="0" value="${esc(card?.limite_credito||'')}"></div></div>
+      <div><label>Color</label><select name="color">${colors.map(c=>`<option value="${c}" ${card?.color===c?'selected':''}>${c}</option>`).join('')}</select></div>
+      <button class="h-10 rounded-xl font-bold" style="background:var(--primary);color:var(--primary-foreground)" type="submit">${card?'Guardar':'Crear tarjeta'}</button></form>`);
+    $('[data-close]',m).onclick=closeModal;
+    $('#creditCardForm',m).onsubmit=async(e)=>{ e.preventDefault(); const fd=Object.fromEntries(new FormData(e.target).entries()); fd.limite_credito=fd.limite_credito===''?0:Number(fd.limite_credito); fd.dia_pago=fd.dia_pago===''?15:Number(fd.dia_pago); try{ const btn=e.target.querySelector('button[type=submit]'); await withLoading(btn,async()=>{ await api(`credit_cards.php${card?'?id='+card.id:''}`,{method:card?'PUT':'POST',body:JSON.stringify(fd)}); closeModal(); await loadAll(); render(); toast('Tarjeta guardada'); }); }catch(err){toast(err.message,'danger');} };
+  }
+
+  /* === Recurring Modal === */
+  function openRecModal(rec=null, forcedType=null){
+    const type=forcedType||rec?.tipo||'loan', expenses=catsBy('expense');
+    const bankOptions = state.banks.map(b=>`<option value="${b.id}" ${+rec?.banco_id===+b.id?'selected':''}>${esc(b.nombre)}</option>`).join('');
+    const creditCardOptions = state.creditCards.map(c=>`<option value="${c.id}" ${+rec?.tarjeta_id===+c.id?'selected':''}>${esc(creditCardLabel(c))}</option>`).join('');
+    const m=modal(`<div class="flex justify-between items-center mb-4"><h3 class="m-0">${rec?'Editar':'Nuevo'} recurrente</h3><button class="w-8 h-8 rounded-xl border grid place-items-center" style="border-color:var(--border);background:var(--card)" data-close>×</button></div><form id="recForm" class="grid gap-3">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3"><div><label>Tipo</label><select name="tipo"><option value="loan" ${type==='loan'?'selected':''}>Préstamo / deuda bancaria</option><option value="creditcard" ${type==='creditcard'?'selected':''}>Tarjeta</option><option value="subscription" ${type==='subscription'?'selected':''}>Pago fijo mensual</option></select></div><div><label>Categoría</label><select name="categoria">${expenses.map(c=>`<option ${rec?.categoria===c.nombre?'selected':''}>${esc(c.nombre)}</option>`).join('')}</select></div></div>
+      <div id="bankBox" class="grid grid-cols-1 sm:grid-cols-2 gap-3"><div><label>Banco</label><select name="banco_id"><option value="">Selecciona banco</option>${bankOptions}<option value="__new__">+ Crear nuevo banco</option></select></div><div id="newBankBox" class="hidden"><label>Nuevo banco</label><input name="nuevo_banco" value="" placeholder="Ej: BCP, BBVA"></div></div>
+      <div id="creditCardBox" class="grid grid-cols-1 sm:grid-cols-2 gap-3"><div><label>Tarjeta</label><select name="tarjeta_id"><option value="">Selecciona tarjeta</option>${creditCardOptions}</select></div></div>
+      <div><label>Nombre</label><input name="nombre" required value="${esc(rec?.nombre||'')}" placeholder="Ej: Préstamo personal"></div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3"><div><label>Monto total</label><input name="monto_total" type="number" step="0.01" min="0.01" required value="${rec?esc(rec.monto_total):''}"></div><div><label>Cuotas total</label><input name="cuotas_total" type="number" min="1" required value="${rec?esc(rec.cuotas_total):''}"></div><div><label>Cuotas pagadas</label><input name="cuotas_pagadas" type="number" min="0" value="${rec?esc(rec.cuotas_pagadas):'0'}"></div></div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3"><div><label>Cuota mensual</label><input name="cuota_mensual" type="number" step="0.01" min="0.01" value="${rec?esc(rec.cuota_mensual):''}" placeholder="Auto"></div><div><label>Fecha inicio</label><input name="fecha_inicio" type="date" required value="${esc(rec?.fecha_inicio||today())}"></div></div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3"><div><label>Nombre tarjeta</label><input name="nombre_tarjeta" value="${esc(rec?.nombre_tarjeta||'')}" placeholder="Solo si aplica"></div><div><label>Notas</label><input name="notas" value="${esc(rec?.notas||'')}" placeholder="Opcional"></div></div>
+      <button class="h-10 rounded-xl font-bold" style="background:var(--primary);color:var(--primary-foreground)" type="submit">${rec?'Guardar':'Registrar'}</button></form>`);
+    const form=$('#recForm',m), tipoSel=form.tipo, bankBox=$('#bankBox',m), bankSel=form.banco_id, newBankBox=$('#newBankBox',m), creditCardBox=$('#creditCardBox',m), cardSel=form.tarjeta_id;
+    if(rec?.banco_id) bankSel.value=String(rec.banco_id);
+    if(rec?.tarjeta_id) cardSel.value=String(rec.tarjeta_id);
+    function syncBoxes(){ const isLoan=tipoSel.value==='loan'; const isCard=tipoSel.value==='creditcard'; bankBox.classList.toggle('hidden',!isLoan); creditCardBox.classList.toggle('hidden',!isCard); newBankBox.classList.toggle('hidden',!(isLoan&&bankSel.value==='__new__')); }
+    tipoSel.onchange=syncBoxes; bankSel.onchange=syncBoxes; syncBoxes();
+    $('[data-close]',m).onclick=closeModal;
+    form.onsubmit=async(e)=>{ e.preventDefault(); const fd=Object.fromEntries(new FormData(form).entries());
+      ['monto_total','cuotas_total','cuotas_pagadas','cuota_mensual'].forEach(k=>{ if(fd[k]!=='') fd[k]=Number(fd[k]); });
+      try{ const btn=e.target.querySelector('button[type=submit]'); await withLoading(btn,async()=>{
+        if(fd.tipo==='loan'){ if(fd.banco_id==='__new__'){ const nb=String(fd.nuevo_banco||'').trim(); if(!nb){toast('Ingresa el nombre del banco.','danger');return;} const created=await api('banks.php',{method:'POST',body:JSON.stringify({nombre:nb})}); fd.banco_id=created.id; } if(!fd.banco_id){toast('Selecciona un banco.','danger');return;} fd.banco_id=Number(fd.banco_id); } else { fd.banco_id=null; }
+        if(fd.tipo==='creditcard'){ fd.tarjeta_id=fd.tarjeta_id?Number(fd.tarjeta_id):null; if(fd.tarjeta_id&&!fd.nombre_tarjeta){ const c=creditCardById(fd.tarjeta_id); if(c) fd.nombre_tarjeta=creditCardLabel(c); } } else { fd.tarjeta_id=null; }
+        delete fd.nuevo_banco;
+        await api(`recurring.php${rec?'?id='+rec.id:''}`,{method:rec?'PUT':'POST',body:JSON.stringify(fd)}); closeModal(); await loadAll(); render(); toast('Recurrente guardado');
+      }); }catch(err){toast(err.message,'danger');} };
+  }
+
+  /* === CRUD Actions === */
+  async function del(file,id){ if(!await customConfirm({title:'Eliminar registro',message:'¿Estás seguro? Esta acción no se puede deshacer.',confirmText:'Sí, eliminar',danger:true})) return; try{ await api(`${file}?id=${id}`,{method:'DELETE'}); await loadAll(); render(); toast('Eliminado'); }catch(err){toast(err.message,'danger');} }
+  async function payRec(id){ if(!await customConfirm({title:'Marcar cuota como pagada',message:'Se registrará un gasto automáticamente. ¿Continuar?',confirmText:'Sí, marcar pagada'})) return; try{ await api(`recurring.php?action=pay&id=${id}`,{method:'POST',body:'{}'}); await loadAll(); render(); toast('Cuota pagada y gasto registrado'); }catch(err){toast(err.message,'danger');} }
+  async function unpayRec(id){ if(!await customConfirm({title:'Desmarcar última cuota',message:'Se desmarcará la última cuota pagada. ¿Continuar?',confirmText:'Sí, desmarcar',danger:true})) return; try{ await api(`recurring.php?action=unpay&id=${id}`,{method:'POST',body:'{}'}); await loadAll(); render(); toast('Última cuota desmarcada'); }catch(err){toast(err.message,'danger');} }
+
+  boot();
+})();
