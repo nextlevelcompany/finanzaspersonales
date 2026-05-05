@@ -3,6 +3,7 @@ require_once __DIR__ . '/security.php';
 $userId = require_auth();
 require_csrf();
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+$action = $_GET['action'] ?? '';
 
 function ensure_credit_purchase_schema(): void {
     $pdo = db();
@@ -26,6 +27,19 @@ function ensure_credit_purchase_schema(): void {
         $pdo->exec("ALTER TABLE recurrentes ADD COLUMN tarjeta_id INT UNSIGNED NULL AFTER banco_id");
         $pdo->exec("ALTER TABLE recurrentes ADD INDEX idx_recurrentes_tarjeta (usuario_id, tarjeta_id)");
     }
+    
+    if ($pdo->query("SHOW TABLES LIKE 'transacciones'")->fetch()) {
+        $stmt = $pdo->query("SHOW COLUMNS FROM transacciones LIKE 'cuenta_id'");
+        if (!$stmt->fetch()) {
+            $pdo->exec("ALTER TABLE transacciones ADD COLUMN cuenta_id INT UNSIGNED NULL AFTER usuario_id");
+            $pdo->exec("ALTER TABLE transacciones ADD INDEX idx_tx_cuenta (cuenta_id)");
+        }
+        $stmt = $pdo->query("SHOW COLUMNS FROM transacciones LIKE 'tarjeta_id'");
+        if (!$stmt->fetch()) {
+            $pdo->exec("ALTER TABLE transacciones ADD COLUMN tarjeta_id INT UNSIGNED NULL AFTER cuenta_id");
+            $pdo->exec("ALTER TABLE transacciones ADD INDEX idx_tx_tarjeta (tarjeta_id)");
+        }
+    }
 }
 
 function next_month_date_php(string $date, ?int $day = null): string {
@@ -39,8 +53,30 @@ function next_month_date_php(string $date, ?int $day = null): string {
 
 try {
     ensure_credit_purchase_schema();
+
+    if ($action === 'transfer' && $method === 'POST') {
+        $data = input_json();
+        $origen = (int)($data['cuenta_origen'] ?? 0);
+        $destino = (int)($data['cuenta_destino'] ?? 0);
+        $monto = positive_decimal($data['monto'] ?? null, 'monto');
+        $fecha = clean_date($data['fecha'] ?? '');
+        
+        if ($origen === $destino || $origen <= 0 || $destino <= 0) json_response(['ok' => false, 'message' => 'Cuentas inválidas.'], 422);
+        
+        $pdo = db();
+        $pdo->beginTransaction();
+        // Salida de origen
+        $stmt1 = $pdo->prepare("INSERT INTO transacciones (usuario_id, tipo, categoria, descripcion, monto, fecha, cuenta_id) VALUES (?, 'expense', 'Transferencia', 'Dinero enviado', ?, ?, ?)");
+        $stmt1->execute([$userId, $monto, $fecha, $origen]);
+        // Ingreso en destino
+        $stmt2 = $pdo->prepare("INSERT INTO transacciones (usuario_id, tipo, categoria, descripcion, monto, fecha, cuenta_id) VALUES (?, 'income', 'Transferencia', 'Dinero recibido', ?, ?, ?)");
+        $stmt2->execute([$userId, $monto, $fecha, $destino]);
+        $pdo->commit();
+        json_response(['ok' => true]);
+    }
+
     if ($method === 'GET') {
-        $stmt = db()->prepare('SELECT id, tipo, categoria, descripcion, monto, fecha, creado_en FROM transacciones WHERE usuario_id = ? ORDER BY fecha DESC, id DESC');
+        $stmt = db()->prepare('SELECT id, tipo, categoria, descripcion, monto, fecha, creado_en, cuenta_id, tarjeta_id FROM transacciones WHERE usuario_id = ? ORDER BY fecha DESC, id DESC');
         $stmt->execute([$userId]);
         json_response(['ok' => true, 'items' => $stmt->fetchAll()]);
     }
@@ -54,6 +90,7 @@ try {
         $fecha = clean_date($data['fecha'] ?? '');
         if ($categoria === '') json_response(['ok' => false, 'message' => 'Selecciona una categoría.'], 422);
 
+        $tarjetaIdToSave = null;
         $metodoPago = (string)($data['metodo_pago'] ?? 'cash');
         if ($tipo === 'expense' && $metodoPago === 'creditcard') {
             $tarjetaId = (int)($data['tarjeta_id'] ?? 0);
@@ -75,13 +112,14 @@ try {
             $nombreDeuda = $descripcion !== '' ? $descripcion : 'Compra con tarjeta';
             $notas = 'Compra programada con tarjeta. Fecha compra: ' . $fecha . '. Modalidad: ' . ($cuotasTotal === 1 ? 'pago directo' : $cuotasTotal . ' cuotas') . '.';
 
+            $tarjetaIdToSave = $tarjetaId;
             $stmt = db()->prepare('INSERT INTO recurrentes (usuario_id, tipo, nombre, monto_total, cuotas_total, cuotas_pagadas, cuota_mensual, fecha_inicio, categoria, banco_id, tarjeta_id, nombre_tarjeta, notas) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)');
             $stmt->execute([$userId, 'creditcard', $nombreDeuda, $monto, $cuotasTotal, 0, $cuotaMensual, $fechaPrimerPago, $categoria, $tarjetaId, $nombreTarjeta, $notas]);
             json_response(['ok' => true, 'scheduled_credit_card' => true, 'id' => (int)db()->lastInsertId()], 201);
         }
 
-        $stmt = db()->prepare('INSERT INTO transacciones (usuario_id, tipo, categoria, descripcion, monto, fecha) VALUES (?, ?, ?, ?, ?, ?)');
-        $stmt->execute([$userId, $tipo, $categoria, $descripcion, $monto, $fecha]);
+        $stmt = db()->prepare('INSERT INTO transacciones (usuario_id, tipo, categoria, descripcion, monto, fecha, tarjeta_id, cuenta_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+        $stmt->execute([$userId, $tipo, $categoria, $descripcion, $monto, $fecha, $tarjetaIdToSave, $cuentaIdToSave]);
         json_response(['ok' => true, 'id' => (int)db()->lastInsertId()], 201);
     }
 
@@ -96,8 +134,10 @@ try {
         $fecha = clean_date($data['fecha'] ?? '');
         if ($categoria === '') json_response(['ok' => false, 'message' => 'Selecciona una categoría.'], 422);
 
-        $stmt = db()->prepare('UPDATE transacciones SET tipo = ?, categoria = ?, descripcion = ?, monto = ?, fecha = ? WHERE id = ? AND usuario_id = ?');
-        $stmt->execute([$tipo, $categoria, $descripcion, $monto, $fecha, $id, $userId]);
+        $cuentaIdToSave = (int)($data['cuenta_id'] ?? 0) > 0 ? (int)$data['cuenta_id'] : null;
+
+        $stmt = db()->prepare('UPDATE transacciones SET tipo = ?, categoria = ?, descripcion = ?, monto = ?, fecha = ?, cuenta_id = ? WHERE id = ? AND usuario_id = ?');
+        $stmt->execute([$tipo, $categoria, $descripcion, $monto, $fecha, $cuentaIdToSave, $id, $userId]);
         json_response(['ok' => true]);
     }
 

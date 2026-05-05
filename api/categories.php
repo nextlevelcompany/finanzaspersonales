@@ -23,6 +23,32 @@ try {
         json_response(['ok' => true, 'id' => (int)db()->lastInsertId()], 201);
     }
 
+    if ($method === 'PUT') {
+        $id = (int)($_GET['id'] ?? 0);
+        if ($id <= 0) json_response(['ok' => false, 'message' => 'ID inválido.'], 422);
+        $data = input_json();
+        $tipo = valid_type((string)($data['tipo'] ?? ''), ['income', 'expense']);
+        $nombre = clean_text($data['nombre'] ?? '', 80);
+        $icono = clean_text($data['icono'] ?? '📦', 8);
+        if ($nombre === '') json_response(['ok' => false, 'message' => 'Ingresa el nombre de la categoría.'], 422);
+
+        $pdo = db();
+        $pdo->beginTransaction();
+        $stmt = $pdo->prepare('SELECT nombre FROM categorias WHERE id = ? AND usuario_id = ? FOR UPDATE');
+        $stmt->execute([$id, $userId]);
+        $oldCat = $stmt->fetch();
+        if (!$oldCat) { $pdo->rollBack(); json_response(['ok' => false, 'message' => 'Categoría no encontrada.'], 404); }
+        
+        $stmt = $pdo->prepare('UPDATE categorias SET tipo = ?, nombre = ?, icono = ? WHERE id = ? AND usuario_id = ?');
+        $stmt->execute([$tipo, $nombre, $icono ?: '📦', $id, $userId]);
+        if ($oldCat['nombre'] !== $nombre) {
+            $pdo->prepare('UPDATE transacciones SET categoria = ? WHERE categoria = ? AND usuario_id = ?')->execute([$nombre, $oldCat['nombre'], $userId]);
+            $pdo->prepare('UPDATE recurrentes SET categoria = ? WHERE categoria = ? AND usuario_id = ?')->execute([$nombre, $oldCat['nombre'], $userId]);
+        }
+        $pdo->commit();
+        json_response(['ok' => true]);
+    }
+
     if ($method === 'DELETE') {
         $id = (int)($_GET['id'] ?? 0);
         if ($id <= 0) json_response(['ok' => false, 'message' => 'ID inválido.'], 422);

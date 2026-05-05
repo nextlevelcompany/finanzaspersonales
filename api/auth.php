@@ -164,6 +164,34 @@ try {
         json_response(['ok' => true, 'user' => ['id' => (int)$user['id'], 'nombre' => $user['nombre'], 'email' => $user['email']], 'csrf' => csrf_token()]);
     }
 
+    if ($action === 'update_profile' && $method === 'POST') {
+        $userId = require_auth();
+        require_csrf();
+        $data = input_json();
+        $nombre = clean_text($data['nombre'] ?? '', 120);
+        $email = strtolower(clean_text($data['email'] ?? '', 160));
+        $password = (string)($data['password'] ?? '');
+
+        if ($nombre === '') json_response(['ok' => false, 'message' => 'Ingresa tu nombre.'], 422);
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) json_response(['ok' => false, 'message' => 'Correo inválido.'], 422);
+
+        $pdo = db();
+        $stmt = $pdo->prepare('SELECT id FROM usuarios WHERE email = ? AND id != ? LIMIT 1');
+        $stmt->execute([$email, $userId]);
+        if ($stmt->fetch()) json_response(['ok' => false, 'message' => 'El correo ya está en uso por otra cuenta.'], 409);
+
+        if (strlen($password) > 0) {
+            if (strlen($password) < 8) json_response(['ok' => false, 'message' => 'La contraseña debe tener al menos 8 caracteres.'], 422);
+            $hash = password_hash($password, PASSWORD_DEFAULT);
+            $stmt = $pdo->prepare('UPDATE usuarios SET nombre = ?, email = ?, password_hash = ? WHERE id = ?');
+            $stmt->execute([$nombre, $email, $hash, $userId]);
+        } else {
+            $stmt = $pdo->prepare('UPDATE usuarios SET nombre = ?, email = ? WHERE id = ?');
+            $stmt->execute([$nombre, $email, $userId]);
+        }
+        json_response(['ok' => true]);
+    }
+
     if ($action === 'logout' && $method === 'POST') {
         require_csrf();
         $_SESSION = [];

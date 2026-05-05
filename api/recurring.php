@@ -44,6 +44,14 @@ function ensure_recurring_bank_schema(): void {
         $pdo->exec("ALTER TABLE recurrentes ADD COLUMN tarjeta_id INT UNSIGNED NULL AFTER banco_id");
         $pdo->exec("ALTER TABLE recurrentes ADD INDEX idx_recurrentes_tarjeta (usuario_id, tarjeta_id)");
     }
+    
+    if ($pdo->query("SHOW TABLES LIKE 'transacciones'")->fetch()) {
+        $stmt = $pdo->query("SHOW COLUMNS FROM transacciones LIKE 'cuenta_id'");
+        if (!$stmt->fetch()) {
+            $pdo->exec("ALTER TABLE transacciones ADD COLUMN cuenta_id INT UNSIGNED NULL AFTER usuario_id");
+            $pdo->exec("ALTER TABLE transacciones ADD INDEX idx_tx_cuenta (cuenta_id)");
+        }
+    }
 }
 
 function normalize_recurring(array $data, int $userId): array {
@@ -122,6 +130,9 @@ try {
         $pdo = db();
         $pdo->beginTransaction();
 
+        $data = input_json();
+        $cuentaId = (int)($data['cuenta_id'] ?? 0) > 0 ? (int)$data['cuenta_id'] : null;
+
         $stmt = $pdo->prepare('SELECT r.id, r.tipo, r.nombre, r.cuota_mensual, r.categoria, r.cuotas_pagadas, r.cuotas_total, b.nombre AS banco_nombre FROM recurrentes r LEFT JOIN bancos b ON b.id = r.banco_id AND b.usuario_id = r.usuario_id WHERE r.id = ? AND r.usuario_id = ? FOR UPDATE');
         $stmt->execute([$id, $userId]);
         $rec = $stmt->fetch();
@@ -145,8 +156,8 @@ try {
 
         $bancoTxt = !empty($rec['banco_nombre']) ? ' - banco ' . (string)$rec['banco_nombre'] : '';
         $descripcion = recurring_icon((string)$rec['tipo']) . ': ' . (string)$rec['nombre'] . $bancoTxt . ' - cuota ' . $nuevaCuotaPagada . '/' . $cuotasTotal;
-        $stmt = $pdo->prepare('INSERT INTO transacciones (usuario_id, tipo, categoria, descripcion, monto, fecha) VALUES (?, ?, ?, ?, ?, CURDATE())');
-        $stmt->execute([$userId, 'expense', (string)$rec['categoria'], $descripcion, (float)$rec['cuota_mensual']]);
+        $stmt = $pdo->prepare('INSERT INTO transacciones (usuario_id, tipo, categoria, descripcion, monto, fecha, cuenta_id) VALUES (?, ?, ?, ?, ?, CURDATE(), ?)');
+        $stmt->execute([$userId, 'expense', (string)$rec['categoria'], $descripcion, (float)$rec['cuota_mensual'], $cuentaId]);
 
         $pdo->commit();
         json_response(['ok' => true, 'transaction_created' => true]);
