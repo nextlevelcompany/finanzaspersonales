@@ -14,6 +14,20 @@ $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 const LOGIN_MAX_ATTEMPTS = 5;          // Máximo de intentos fallidos
 const LOGIN_WINDOW_MINUTES = 15;       // Ventana de tiempo (minutos)
 
+function ensure_users_verification_schema(): void {
+    $pdo = db();
+    $stmt = $pdo->query("SHOW COLUMNS FROM usuarios LIKE 'email_verificado'");
+    if (!$stmt->fetch()) {
+        $pdo->exec("ALTER TABLE usuarios ADD COLUMN email_verificado TINYINT(1) NOT NULL DEFAULT 1"); // Por retrocompatibilidad, los antiguos inician en 1
+        $pdo->exec("ALTER TABLE usuarios ADD COLUMN email_token VARCHAR(64) NULL");
+    }
+    $stmt = $pdo->query("SHOW COLUMNS FROM usuarios LIKE 'reset_token'");
+    if (!$stmt->fetch()) {
+        $pdo->exec("ALTER TABLE usuarios ADD COLUMN reset_token VARCHAR(64) NULL");
+        $pdo->exec("ALTER TABLE usuarios ADD COLUMN reset_expires DATETIME NULL");
+    }
+}
+
 function ensure_login_attempts_schema(): void {
     $pdo = db();
     $pdo->exec("CREATE TABLE IF NOT EXISTS intentos_login (
@@ -102,6 +116,8 @@ function seed_default_categories(int $userId): void {
 }
 
 try {
+    ensure_users_verification_schema();
+
     if ($action === 'me') {
         $user = current_user();
         json_response(['ok' => true, 'user' => $user, 'csrf' => csrf_token()]);
@@ -124,16 +140,35 @@ try {
 
         $pdo->beginTransaction();
         $hash = password_hash($password, PASSWORD_DEFAULT);
-        $stmt = $pdo->prepare('INSERT INTO usuarios (nombre, email, password_hash) VALUES (?, ?, ?)');
-        $stmt->execute([$nombre, $email, $hash]);
+        $token = bin2hex(random_bytes(32));
+        $stmt = $pdo->prepare('INSERT INTO usuarios (nombre, email, password_hash, email_verificado, email_token) VALUES (?, ?, ?, 0, ?)');
+        $stmt->execute([$nombre, $email, $hash, $token]);
         $userId = (int)$pdo->lastInsertId();
         seed_default_categories($userId);
         $pdo->commit();
 
-        session_regenerate_id(true);
-        $_SESSION['user_id'] = $userId;
-        unset($_SESSION['csrf_token']);
-        json_response(['ok' => true, 'user' => ['id' => $userId, 'nombre' => $nombre, 'email' => $email], 'csrf' => csrf_token()], 201);
+        // Armar el enlace para el correo electrónico
+        $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https') ? "https://" : "http://";
+        $host = $_SERVER['HTTP_HOST'];
+        $basePath = str_replace('/api/auth.php', '', $_SERVER['SCRIPT_NAME']);
+        $verifyUrl = $protocol . $host . $basePath . "/index.html?verify=" . $token;
+        
+        // Enviar correo
+        $subject = "Confirma tu cuenta - LevelUp Finance";
+        $message = "Hola $nombre,\n\nGracias por registrarte. Por favor, confirma tu cuenta haciendo clic en el siguiente enlace:\n\n$verifyUrl\n\nSi no creaste esta cuenta, simplemente ignora este mensaje.";
+        $headers = "From: noreply@" . $host;
+        $mailSent = @mail($email, $subject, $message, $headers);
+
+        if (!$mailSent) {
+            log_error("Fallo al enviar correo a $email. Link de verificación: $verifyUrl");
+            $isLocalhost = in_array($_SERVER['REMOTE_ADDR'], ['127.0.0.1', '::1']) || strpos($host, 'localhost') !== false;
+            if ($isLocalhost) {
+                json_response(['ok' => true, 'message' => "Modo Local: No se envió el correo real.\n\nPor favor, copia y pega este enlace en tu navegador para verificar tu cuenta:\n$verifyUrl"], 201);
+            }
+        }
+
+        // No iniciamos sesión automáticamente
+        json_response(['ok' => true, 'message' => 'Hemos enviado un enlace de confirmación a tu correo. Por favor revisa tu bandeja de entrada (y la carpeta de spam) para verificar tu cuenta antes de poder iniciar sesión.'], 201);
     }
 
     if ($action === 'login' && $method === 'POST') {
@@ -144,7 +179,7 @@ try {
         // === Rate limiting: verificar antes de hacer cualquier consulta sensible ===
         check_login_rate_limit($email);
 
-        $stmt = db()->prepare('SELECT id, nombre, email, password_hash FROM usuarios WHERE email = ? AND activo = 1 LIMIT 1');
+        $stmt = db()->prepare('SELECT id, nombre, email, password_hash, email_verificado FROM usuarios WHERE email = ? AND activo = 1 LIMIT 1');
         $stmt->execute([$email]);
         $user = $stmt->fetch();
         $passwordOk = $user && password_verify($password, $user['password_hash']);
@@ -154,6 +189,10 @@ try {
             record_login_attempt($email, false);
             json_response(['ok' => false, 'message' => 'Correo o contraseña incorrectos.'], 401);
         }
+        
+        if (isset($user['email_verificado']) && (int)$user['email_verificado'] === 0) {
+            json_response(['ok' => false, 'message' => 'Aún no has verificado tu cuenta. Por favor revisa tu bandeja de entrada.'], 403);
+        }
 
         // Login exitoso: registrar y limpiar fallos previos
         record_login_attempt($email, true);
@@ -162,6 +201,72 @@ try {
         $_SESSION['user_id'] = (int)$user['id'];
         unset($_SESSION['csrf_token']);
         json_response(['ok' => true, 'user' => ['id' => (int)$user['id'], 'nombre' => $user['nombre'], 'email' => $user['email']], 'csrf' => csrf_token()]);
+    }
+
+    if ($action === 'forgot_password' && $method === 'POST') {
+        $data = input_json();
+        $email = strtolower(clean_text($data['email'] ?? '', 160));
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) json_response(['ok' => false, 'message' => 'Ingresa un correo válido.'], 422);
+
+        $pdo = db();
+        $stmt = $pdo->prepare('SELECT id, nombre FROM usuarios WHERE email = ? LIMIT 1');
+        $stmt->execute([$email]);
+        $u = $stmt->fetch();
+
+        if ($u) {
+            $token = bin2hex(random_bytes(32));
+            $pdo->prepare("UPDATE usuarios SET reset_token = ?, reset_expires = DATE_ADD(NOW(), INTERVAL 1 HOUR) WHERE id = ?")->execute([$token, $u['id']]);
+
+            $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https') ? "https://" : "http://";
+            $host = $_SERVER['HTTP_HOST'];
+            $basePath = str_replace('/api/auth.php', '', $_SERVER['SCRIPT_NAME']);
+            $resetUrl = $protocol . $host . $basePath . "/index.html?reset=" . $token;
+            
+            $subject = "Recuperar contraseña - LevelUp Finance";
+            $message = "Hola " . $u['nombre'] . ",\n\nHas solicitado restablecer tu contraseña. Haz clic en el siguiente enlace para crear una nueva:\n\n$resetUrl\n\nEste enlace expira en 1 hora. Si no lo solicitaste, ignora este mensaje.";
+            $headers = "From: noreply@" . $host;
+            $mailSent = @mail($email, $subject, $message, $headers);
+
+            if (!$mailSent) {
+                log_error("Fallo al enviar correo a $email. Link de reset: $resetUrl");
+                $isLocalhost = in_array($_SERVER['REMOTE_ADDR'], ['127.0.0.1', '::1']) || strpos($host, 'localhost') !== false;
+                if ($isLocalhost) {
+                    json_response(['ok' => true, 'message' => "Modo Local: No se envió el correo real.\n\nCopia y pega este enlace para restablecer tu contraseña:\n$resetUrl"]);
+                }
+            }
+        }
+        // Respuesta genérica para no revelar si el correo existe o no (Anti-enumeración)
+        json_response(['ok' => true, 'message' => 'Si el correo está registrado, hemos enviado un enlace para restablecer la contraseña. Revisa tu bandeja de entrada o spam.']);
+    }
+
+    if ($action === 'reset_password' && $method === 'POST') {
+        $data = input_json();
+        $token = (string)($data['token'] ?? '');
+        $password = (string)($data['password'] ?? '');
+        if ($token === '') json_response(['ok' => false, 'message' => 'Token inválido.'], 422);
+        if (strlen($password) < 8) json_response(['ok' => false, 'message' => 'La contraseña debe tener al menos 8 caracteres.'], 422);
+        $pdo = db();
+        $stmt = $pdo->prepare('SELECT id FROM usuarios WHERE reset_token = ? AND reset_expires > NOW() LIMIT 1');
+        $stmt->execute([$token]);
+        $u = $stmt->fetch();
+        if (!$u) json_response(['ok' => false, 'message' => 'El enlace es inválido o ha expirado.'], 404);
+        $hash = password_hash($password, PASSWORD_DEFAULT);
+        $pdo->prepare('UPDATE usuarios SET password_hash = ?, reset_token = NULL, reset_expires = NULL WHERE id = ?')->execute([$hash, $u['id']]);
+        json_response(['ok' => true, 'message' => '¡Tu contraseña ha sido actualizada correctamente! Redirigiendo al login...']);
+    }
+
+    if ($action === 'verify' && $method === 'POST') {
+        $data = input_json();
+        $token = (string)($data['token'] ?? '');
+        if ($token === '') json_response(['ok' => false, 'message' => 'Token inválido.'], 422);
+
+        $stmt = db()->prepare('SELECT id FROM usuarios WHERE email_token = ? AND email_verificado = 0 LIMIT 1');
+        $stmt->execute([$token]);
+        $u = $stmt->fetch();
+        if (!$u) json_response(['ok' => false, 'message' => 'El enlace es inválido o la cuenta ya ha sido verificada.'], 404);
+
+        db()->prepare('UPDATE usuarios SET email_verificado = 1, email_token = NULL WHERE id = ?')->execute([$u['id']]);
+        json_response(['ok' => true, 'message' => '¡Excelente! Tu correo ha sido verificado correctamente. Ya puedes iniciar sesión.']);
     }
 
     if ($action === 'update_profile' && $method === 'POST') {

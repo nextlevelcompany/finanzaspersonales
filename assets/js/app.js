@@ -27,7 +27,7 @@
   const CHART_COLORS = ['#2F6BFF','#21A67A','#E24A5A','#F2A81D','#7C5CFF','#00A6A6','#C45A9A','#64748B'];
   const ml = (v) => { const d=parseLocal(v); return `${MOS[d.getMonth()]} ${d.getFullYear()}`; };
   const ym = (v) => { const d=parseLocal(v); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; };
-  let state = { mobileMenuOpen:false, user:null, csrf:'', page:'dashboard', dashboardTab:'overview', theme:localStorage.getItem('fp_theme')||'dark', sidebarCollapsed:localStorage.getItem('levelup_sidebar')==='1', txs:[], cats:[], recs:[], banks:[], creditCards:[], accounts:[], loading:false, filterType:'all', filterMonth:'all', filterCategory:'all', cardDebtFilter:'all', cardDebtStatusFilter:'all', recurrentKindFilter:'all', recurrentEntityFilter:'all', loanBankFilter:'all', loanStatusFilter:'all', search:'', recDateFrom:'', recDateTo:'' };
+  let state = { resetToken:null, mobileMenuOpen:false, user:null, csrf:'', page:'dashboard', dashboardTab:'overview', theme:localStorage.getItem('fp_theme')||'dark', sidebarCollapsed:localStorage.getItem('levelup_sidebar')==='1', txs:[], cats:[], recs:[], banks:[], creditCards:[], accounts:[], loading:false, filterType:'all', filterMonth:'all', filterCategory:'all', cardDebtFilter:'all', cardDebtStatusFilter:'all', recurrentKindFilter:'all', recurrentEntityFilter:'all', loanBankFilter:'all', loanStatusFilter:'all', search:'', recDateFrom:'', recDateTo:'' };
   document.documentElement.dataset.theme = state.theme;
 
   async function api(path, opts={}) {
@@ -40,6 +40,21 @@
     return data;
   }
   async function boot() {
+    let verifyMsg = null; let verifyType = 'ok';
+    const params = new URLSearchParams(window.location.search);
+    const verifyToken = params.get('verify');
+    const resetToken = params.get('reset');
+    if(verifyToken){
+      try {
+        const res = await api('auth.php?action=verify', {method:'POST', body:JSON.stringify({token:verifyToken})});
+        verifyMsg = res.message;
+      } catch(e) { verifyMsg = e.message; verifyType = 'danger'; }
+      window.history.replaceState({}, document.title, window.location.pathname);
+    } else if(resetToken){
+      state.resetToken = resetToken;
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+
     try {
       const me = await api('auth.php?action=me', {method:'GET'});
       state.user = me.user || null;
@@ -50,6 +65,7 @@
       return;
     }
     render();
+    if(verifyMsg) setTimeout(()=>toast(verifyMsg, verifyType), 500);
   }
   async function loadAll() {
     if (!state.user) return;
@@ -216,21 +232,40 @@
 
   /* === Auth Shell === */
   function authShell(){
+    if (state.resetToken) {
+      return `<main class="min-h-screen grid place-items-center p-6" style="background:var(--background)">
+        <section class="w-full max-w-md rounded-2xl p-8 border" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
+          <h1 class="text-center text-3xl font-bold m-0 tracking-tight">Nueva Contraseña</h1>
+          <p class="text-center text-sm mt-1.5 mb-5" style="color:var(--muted-foreground)">Ingresa tu nueva contraseña para recuperar tu cuenta.</p>
+          <form id="resetForm" class="grid gap-3">
+            <div><label>Nueva contraseña</label><input name="password" type="password" minlength="8" required placeholder="Mínimo 8 caracteres"></div>
+            <div id="resetMsg"></div>
+            <button class="h-10 border-0 rounded-xl font-bold px-4 inline-flex items-center justify-center" style="background:var(--primary);color:var(--primary-foreground)" type="submit">Guardar contraseña</button>
+            <button type="button" class="mt-2 text-sm bg-transparent border-0 hover:underline cursor-pointer" style="color:var(--muted-foreground)" onclick="location.reload()">Cancelar</button>
+          </form>
+        </section>
+      </main>`;
+    }
+
     return `<main class="min-h-screen grid place-items-center p-6" style="background:var(--background)">
       <section class="w-full max-w-md rounded-2xl p-8 border" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
         <div class="w-16 h-16 rounded-2xl bg-white border grid place-items-center mx-auto mb-4 overflow-hidden p-2.5" style="border-color:var(--border)"><img src="./assets/levelup-logo.png" alt="LevelUp Finance" class="w-full h-full object-contain"></div>
         <h1 class="text-center text-3xl font-bold m-0 tracking-tight">LevelUp Finance</h1>
         <p class="text-center text-sm mt-1.5 mb-5" style="color:var(--muted-foreground)">Control financiero privado por usuario</p>
-        <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl mb-5" style="background:var(--muted)">
+        <div id="tabsContainer" class="grid grid-cols-2 gap-1.5 p-1 rounded-xl mb-5" style="background:var(--muted)">
           <button id="tabLogin" class="active border-0 rounded-lg py-2.5 font-semibold text-sm" style="background:var(--card);color:var(--foreground);box-shadow:0 1px 2px rgba(15,23,42,.08)">Ingresar</button>
           <button id="tabRegister" class="border-0 rounded-lg py-2.5 font-semibold text-sm bg-transparent" style="color:var(--muted-foreground)">Crear cuenta</button>
         </div>
         <form id="authForm" class="grid gap-3">
           <div id="nameBox" class="hidden"><label>Nombre</label><input name="nombre" placeholder="Tu nombre"></div>
           <div><label>Correo</label><input name="email" type="email" required placeholder="correo@dominio.com"></div>
-          <div><label>Contraseña</label><input name="password" type="password" minlength="8" required placeholder="Mínimo 8 caracteres"></div>
+          <div id="passBox">
+            <div class="flex justify-between items-end"><label>Contraseña</label><button type="button" id="forgotBtn" class="text-xs bg-transparent border-0 mb-1.5 hover:underline cursor-pointer" style="color:var(--blue)">¿Olvidaste tu contraseña?</button></div>
+            <input name="password" type="password" minlength="8" required placeholder="Mínimo 8 caracteres">
+          </div>
           <div id="authMsg"></div>
           <button class="h-10 border-0 rounded-xl font-bold px-4 inline-flex items-center justify-center" style="background:var(--primary);color:var(--primary-foreground)" type="submit">Ingresar</button>
+          <button type="button" id="backToLoginBtn" class="hidden mt-2 text-sm bg-transparent border-0 hover:underline cursor-pointer" style="color:var(--muted-foreground)">Volver al inicio</button>
         </form>
       </section>
     </main>`;
@@ -760,7 +795,7 @@
                 <td class="py-3 px-4 text-left text-sm">${formatDateHuman(t.fecha)}</td>
                 <td class="py-3 px-4 text-center">
                   <div class="flex items-center justify-center gap-1">
-                    <button class="w-7 h-7 rounded-lg border grid place-items-center transition-colors hover:bg-blue-50 hover:text-blue-600 hover:border-blue-300" style="border-color:var(--border);color:var(--foreground)" data-edit-tx="${t.id}" title="Editar"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg></button>
+                    ${t.categoria !== 'Transferencia' ? `<button class="w-7 h-7 rounded-lg border grid place-items-center transition-colors hover:bg-blue-50 hover:text-blue-600 hover:border-blue-300" style="border-color:var(--border);color:var(--foreground)" data-edit-tx="${t.id}" title="Editar"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg></button>` : ''}
                     <button class="w-7 h-7 rounded-lg border grid place-items-center transition-colors hover:bg-red-50 hover:text-red-500 hover:border-red-300" style="border-color:var(--border);color:var(--foreground)" data-del-tx="${t.id}" title="Eliminar"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg></button>
                   </div>
                 </td>
@@ -1338,20 +1373,68 @@
   }
 
   function bindAuth(){
+    if (state.resetToken) {
+      const form = $('#resetForm'); if(!form) return;
+      const msg = $('#resetMsg');
+      form.onsubmit = async(e) => {
+        e.preventDefault(); const fd = Object.fromEntries(new FormData(form).entries());
+        fd.token = state.resetToken; const btn = form.querySelector('button[type=submit]');
+        try {
+          await withLoading(btn, async() => {
+            const res = await api('auth.php?action=reset_password', {method:'POST', body:JSON.stringify(fd)});
+            msg.innerHTML = `<div class="px-3 py-2.5 rounded-xl text-sm border bg-green-500/10 border-green-500/25 text-green-500">${esc(res.message)}</div>`;
+            form.reset(); setTimeout(()=> { state.resetToken = null; render(); }, 3000);
+          });
+        } catch(err) { msg.innerHTML = `<div class="px-3 py-2.5 rounded-xl text-sm border bg-red-500/10 border-red-500/25 text-red-400">${esc(err.message)}</div>`; }
+      };
+      return;
+    }
+
     const form = $('#authForm'); if(!form) return;
     let mode='login';
-    const tabLogin=$('#tabLogin'), tabRegister=$('#tabRegister'), nameBox=$('#nameBox'), msg=$('#authMsg');
-    tabLogin?.addEventListener('click',()=>{ mode='login'; tabLogin.style.background='var(--card)'; tabLogin.style.color='var(--foreground)'; tabLogin.style.boxShadow='0 1px 2px rgba(15,23,42,.08)'; tabRegister.style.background='transparent'; tabRegister.style.color='var(--muted-foreground)'; tabRegister.style.boxShadow='none'; nameBox?.classList.add('hidden'); form.querySelector('[type=submit]').textContent='Ingresar'; });
-    tabRegister?.addEventListener('click',()=>{ mode='register'; tabRegister.style.background='var(--card)'; tabRegister.style.color='var(--foreground)'; tabRegister.style.boxShadow='0 1px 2px rgba(15,23,42,.08)'; tabLogin.style.background='transparent'; tabLogin.style.color='var(--muted-foreground)'; tabLogin.style.boxShadow='none'; nameBox?.classList.remove('hidden'); form.querySelector('[type=submit]').textContent='Crear cuenta'; });
+    const tabLogin=$('#tabLogin'), tabRegister=$('#tabRegister'), nameBox=$('#nameBox'), passBox=$('#passBox'), forgotBtn=$('#forgotBtn'), backToLoginBtn=$('#backToLoginBtn'), tabsContainer=$('#tabsContainer'), msg=$('#authMsg');
+    
+    function setMode(m){
+      mode = m; msg.innerHTML='';
+      if(m==='login'){
+        tabsContainer?.classList.remove('hidden'); if(tabLogin){ tabLogin.style.background='var(--card)'; tabLogin.style.color='var(--foreground)'; tabLogin.style.boxShadow='0 1px 2px rgba(15,23,42,.08)'; } if(tabRegister){ tabRegister.style.background='transparent'; tabRegister.style.color='var(--muted-foreground)'; tabRegister.style.boxShadow='none'; }
+        nameBox?.classList.add('hidden'); if(form.nombre) form.nombre.required=false;
+        passBox?.classList.remove('hidden'); if(form.password) form.password.required=true; backToLoginBtn?.classList.add('hidden'); form.querySelector('button[type=submit]').textContent='Ingresar';
+      } else if(m==='register') {
+        tabsContainer?.classList.remove('hidden'); if(tabRegister){ tabRegister.style.background='var(--card)'; tabRegister.style.color='var(--foreground)'; tabRegister.style.boxShadow='0 1px 2px rgba(15,23,42,.08)'; } if(tabLogin){ tabLogin.style.background='transparent'; tabLogin.style.color='var(--muted-foreground)'; tabLogin.style.boxShadow='none'; }
+        nameBox?.classList.remove('hidden'); if(form.nombre) form.nombre.required=true;
+        passBox?.classList.remove('hidden'); if(form.password) form.password.required=true; backToLoginBtn?.classList.add('hidden'); form.querySelector('button[type=submit]').textContent='Crear cuenta';
+      } else if(m==='forgot') {
+        tabsContainer?.classList.add('hidden'); nameBox?.classList.add('hidden'); if(form.nombre) form.nombre.required=false;
+        passBox?.classList.add('hidden'); if(form.password) form.password.required=false; backToLoginBtn?.classList.remove('hidden'); form.querySelector('button[type=submit]').textContent='Enviar enlace de recuperación';
+      }
+    }
+    tabLogin?.addEventListener('click',()=>setMode('login'));
+    tabRegister?.addEventListener('click',()=>setMode('register'));
+    forgotBtn?.addEventListener('click',()=>setMode('forgot'));
+    backToLoginBtn?.addEventListener('click',()=>setMode('login'));
+
     form.onsubmit=async(e)=>{
       e.preventDefault();
       const fd=Object.fromEntries(new FormData(form).entries());
       const btn = form.querySelector('button[type=submit]');
       try{
         await withLoading(btn, async()=>{
+          if (mode === 'forgot') {
+            const res = await api('auth.php?action=forgot_password', {method:'POST', body:JSON.stringify(fd)});
+            msg.innerHTML = `<div class="px-3 py-2.5 rounded-xl text-sm border bg-green-500/10 border-green-500/25 text-green-500">${esc(res.message).replace(/\n/g, '<br>')}</div>`;
+            form.reset(); return;
+          }
           const res = await api(`auth.php?action=${mode}`,{method:'POST',body:JSON.stringify(fd)});
-          state.user=res.user; state.csrf=res.csrf;
-          await loadAll(); render();
+          if(mode === 'register') {
+            msg.innerHTML = '';
+            form.reset();
+            const m = modal(`<div class="text-center p-4 sm:p-6"><div class="text-6xl mb-4">✉️</div><h2 class="text-2xl font-bold m-0 mb-3 tracking-tight">Confirma tu correo</h2><p class="text-sm m-0 mb-8 leading-relaxed" style="color:var(--muted-foreground)">${esc(res.message).replace(/\n/g, '<br>')}</p><button class="h-11 px-8 rounded-xl font-bold w-full" style="background:var(--primary);color:var(--primary-foreground)" data-close>Entendido</button></div>`);
+            $('[data-close]', m).onclick = () => { closeModal(); tabLogin?.click(); };
+          } else {
+            state.user=res.user; state.csrf=res.csrf;
+            await loadAll(); render();
+          }
         });
       }catch(err){ msg.innerHTML=`<div class="px-3 py-2.5 rounded-xl text-sm border bg-red-500/10 border-red-500/25 text-red-400">${esc(err.message)}</div>`; }
     };

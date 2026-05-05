@@ -38,8 +38,12 @@ try {
         $txId = (int)($data['tx_id'] ?? 0);
         $cuentaId = (int)($data['cuenta_id'] ?? 0);
         if ($txId > 0 && $cuentaId > 0) {
-            $stmt = db()->prepare('UPDATE transacciones SET cuenta_id = ? WHERE id = ? AND usuario_id = ?');
-            $stmt->execute([$cuentaId, $txId, $userId]);
+            $stmtC = db()->prepare('SELECT id FROM cuentas WHERE id = ? AND usuario_id = ? AND activo = 1 LIMIT 1');
+            $stmtC->execute([$cuentaId, $userId]);
+            if ($stmtC->fetch()) {
+                $stmt = db()->prepare('UPDATE transacciones SET cuenta_id = ? WHERE id = ? AND usuario_id = ?');
+                $stmt->execute([$cuentaId, $txId, $userId]);
+            }
         }
         json_response(['ok' => true]);
     }

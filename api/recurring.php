@@ -132,6 +132,15 @@ try {
 
         $data = input_json();
         $cuentaId = (int)($data['cuenta_id'] ?? 0) > 0 ? (int)$data['cuenta_id'] : null;
+        
+        if ($cuentaId) {
+            $stmtC = $pdo->prepare('SELECT id FROM cuentas WHERE id = ? AND usuario_id = ? AND activo = 1 LIMIT 1');
+            $stmtC->execute([$cuentaId, $userId]);
+            if (!$stmtC->fetch()) {
+                $pdo->rollBack();
+                json_response(['ok' => false, 'message' => 'Cuenta inválida o no te pertenece.'], 422);
+            }
+        }
 
         $stmt = $pdo->prepare('SELECT r.id, r.tipo, r.nombre, r.cuota_mensual, r.categoria, r.cuotas_pagadas, r.cuotas_total, b.nombre AS banco_nombre FROM recurrentes r LEFT JOIN bancos b ON b.id = r.banco_id AND b.usuario_id = r.usuario_id WHERE r.id = ? AND r.usuario_id = ? FOR UPDATE');
         $stmt->execute([$id, $userId]);

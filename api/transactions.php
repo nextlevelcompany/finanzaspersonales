@@ -64,6 +64,12 @@ try {
         if ($origen === $destino || $origen <= 0 || $destino <= 0) json_response(['ok' => false, 'message' => 'Cuentas inválidas.'], 422);
         
         $pdo = db();
+        $stmtCheck = $pdo->prepare('SELECT id FROM cuentas WHERE id IN (?, ?) AND usuario_id = ? AND activo = 1');
+        $stmtCheck->execute([$origen, $destino, $userId]);
+        if ($stmtCheck->rowCount() !== 2) {
+            json_response(['ok' => false, 'message' => 'Una de las cuentas seleccionadas no es válida o no te pertenece.'], 422);
+        }
+
         $pdo->beginTransaction();
         // Salida de origen
         $stmt1 = $pdo->prepare("INSERT INTO transacciones (usuario_id, tipo, categoria, descripcion, monto, fecha, cuenta_id) VALUES (?, 'expense', 'Transferencia', 'Dinero enviado', ?, ?, ?)");
@@ -135,6 +141,11 @@ try {
         if ($categoria === '') json_response(['ok' => false, 'message' => 'Selecciona una categoría.'], 422);
 
         $cuentaIdToSave = (int)($data['cuenta_id'] ?? 0) > 0 ? (int)$data['cuenta_id'] : null;
+        if ($cuentaIdToSave) {
+            $stmtC = db()->prepare('SELECT id FROM cuentas WHERE id = ? AND usuario_id = ? AND activo = 1 LIMIT 1');
+            $stmtC->execute([$cuentaIdToSave, $userId]);
+            if (!$stmtC->fetch()) json_response(['ok' => false, 'message' => 'Cuenta inválida.'], 422);
+        }
 
         $stmt = db()->prepare('UPDATE transacciones SET tipo = ?, categoria = ?, descripcion = ?, monto = ?, fecha = ?, cuenta_id = ? WHERE id = ? AND usuario_id = ?');
         $stmt->execute([$tipo, $categoria, $descripcion, $monto, $fecha, $cuentaIdToSave, $id, $userId]);
@@ -144,6 +155,17 @@ try {
     if ($method === 'DELETE') {
         $id = (int)($_GET['id'] ?? 0);
         if ($id <= 0) json_response(['ok' => false, 'message' => 'ID inválido.'], 422);
+        
+        $stmtTx = db()->prepare('SELECT tipo, categoria, monto, fecha FROM transacciones WHERE id = ? AND usuario_id = ?');
+        $stmtTx->execute([$id, $userId]);
+        $tx = $stmtTx->fetch();
+        
+        if ($tx && $tx['categoria'] === 'Transferencia') {
+            $oppType = $tx['tipo'] === 'income' ? 'expense' : 'income';
+            $stmtDelOpp = db()->prepare('DELETE FROM transacciones WHERE usuario_id = ? AND tipo = ? AND categoria = ? AND monto = ? AND fecha = ? ORDER BY id DESC LIMIT 1');
+            $stmtDelOpp->execute([$userId, $oppType, 'Transferencia', $tx['monto'], $tx['fecha']]);
+        }
+
         $stmt = db()->prepare('DELETE FROM transacciones WHERE id = ? AND usuario_id = ?');
         $stmt->execute([$id, $userId]);
         json_response(['ok' => true]);
