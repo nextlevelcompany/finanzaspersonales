@@ -52,9 +52,6 @@ function normalize_recurring(array $data, int $userId): array {
     $categoria = clean_text($data['categoria'] ?? '', 80);
     $nombreTarjeta = clean_text($data['nombre_tarjeta'] ?? '', 120);
     $notas = clean_text($data['notas'] ?? '', 250);
-    $montoTotal = positive_decimal($data['monto_total'] ?? null, 'monto total');
-    $cuotasTotal = non_negative_int($data['cuotas_total'] ?? null, 'cuotas totales');
-    $cuotasPagadas = non_negative_int($data['cuotas_pagadas'] ?? 0, 'cuotas pagadas');
     $fechaInicio = clean_date($data['fecha_inicio'] ?? '');
     $bancoId = null;
     $tarjetaId = null;
@@ -82,12 +79,22 @@ function normalize_recurring(array $data, int $userId): array {
 
     if ($nombre === '') json_response(['ok' => false, 'message' => 'Ingresa el nombre del recurrente.'], 422);
     if ($categoria === '') json_response(['ok' => false, 'message' => 'Selecciona una categoría.'], 422);
-    if ($cuotasTotal <= 0) json_response(['ok' => false, 'message' => 'Las cuotas totales deben ser mayores que cero.'], 422);
-    if ($cuotasPagadas > $cuotasTotal) $cuotasPagadas = $cuotasTotal;
 
-    $cuotaMensual = isset($data['cuota_mensual']) && $data['cuota_mensual'] !== ''
-        ? positive_decimal($data['cuota_mensual'], 'cuota mensual')
-        : round($montoTotal / $cuotasTotal, 2);
+    if ($tipo === 'subscription') {
+        $montoTotal = 0;
+        $cuotasTotal = 1200; // Simula "infinito" (100 años de cuotas)
+        $cuotasPagadas = non_negative_int($data['cuotas_pagadas'] ?? 0, 'cuotas pagadas');
+        $cuotaMensual = positive_decimal($data['cuota_mensual'] ?? null, 'cuota mensual');
+    } else {
+        $montoTotal = positive_decimal($data['monto_total'] ?? null, 'monto total');
+        $cuotasTotal = non_negative_int($data['cuotas_total'] ?? null, 'cuotas totales');
+        $cuotasPagadas = non_negative_int($data['cuotas_pagadas'] ?? 0, 'cuotas pagadas');
+        if ($cuotasTotal <= 0) json_response(['ok' => false, 'message' => 'Las cuotas totales deben ser mayores que cero.'], 422);
+        if ($cuotasPagadas > $cuotasTotal) $cuotasPagadas = $cuotasTotal;
+        $cuotaMensual = isset($data['cuota_mensual']) && $data['cuota_mensual'] !== ''
+            ? positive_decimal($data['cuota_mensual'], 'cuota mensual')
+            : round($montoTotal / $cuotasTotal, 2);
+    }
 
     return [$tipo, $nombre, $montoTotal, $cuotasTotal, $cuotasPagadas, $cuotaMensual, $fechaInicio, $categoria, $bancoId, $tarjetaId, $nombreTarjeta, $notas];
 }
@@ -149,8 +156,31 @@ try {
         $id = (int)($_GET['id'] ?? 0);
         if ($id <= 0) json_response(['ok' => false, 'message' => 'ID inválido.'], 422);
 
-        $stmt = db()->prepare('UPDATE recurrentes SET cuotas_pagadas = GREATEST(cuotas_pagadas - 1, 0) WHERE id = ? AND usuario_id = ?');
+        $pdo = db();
+        $pdo->beginTransaction();
+
+        $stmt = $pdo->prepare('SELECT r.id, r.tipo, r.nombre, r.cuotas_pagadas, r.cuotas_total, b.nombre AS banco_nombre FROM recurrentes r LEFT JOIN bancos b ON b.id = r.banco_id AND b.usuario_id = r.usuario_id WHERE r.id = ? AND r.usuario_id = ? FOR UPDATE');
         $stmt->execute([$id, $userId]);
+        $rec = $stmt->fetch();
+
+        if (!$rec || $rec['cuotas_pagadas'] <= 0) {
+            $pdo->rollBack();
+            json_response(['ok' => false, 'message' => 'No hay cuotas para desmarcar.'], 422);
+        }
+
+        $cuotasPagadas = (int)$rec['cuotas_pagadas'];
+        $cuotasTotal = (int)$rec['cuotas_total'];
+
+        $bancoTxt = !empty($rec['banco_nombre']) ? ' - banco ' . (string)$rec['banco_nombre'] : '';
+        $descripcion = recurring_icon((string)$rec['tipo']) . ': ' . (string)$rec['nombre'] . $bancoTxt . ' - cuota ' . $cuotasPagadas . '/' . $cuotasTotal;
+
+        $stmt = $pdo->prepare('DELETE FROM transacciones WHERE usuario_id = ? AND tipo = ? AND descripcion = ? ORDER BY id DESC LIMIT 1');
+        $stmt->execute([$userId, 'expense', $descripcion]);
+
+        $stmt = $pdo->prepare('UPDATE recurrentes SET cuotas_pagadas = cuotas_pagadas - 1 WHERE id = ? AND usuario_id = ?');
+        $stmt->execute([$id, $userId]);
+
+        $pdo->commit();
         json_response(['ok' => true]);
     }
 

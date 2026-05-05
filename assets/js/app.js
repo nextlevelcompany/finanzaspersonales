@@ -27,7 +27,7 @@
   const CHART_COLORS = ['#2F6BFF','#21A67A','#E24A5A','#F2A81D','#7C5CFF','#00A6A6','#C45A9A','#64748B'];
   const ml = (v) => { const d=parseLocal(v); return `${MOS[d.getMonth()]} ${d.getFullYear()}`; };
   const ym = (v) => { const d=parseLocal(v); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; };
-  let state = { mobileMenuOpen:false, user:null, csrf:'', page:'dashboard', dashboardTab:'overview', theme:localStorage.getItem('fp_theme')||'dark', sidebarCollapsed:localStorage.getItem('levelup_sidebar')==='1', txs:[], cats:[], recs:[], banks:[], creditCards:[], loading:false, filterType:'all', filterMonth:'all', filterCategory:'all', cardDebtFilter:'all', cardDebtStatusFilter:'all', recurrentKindFilter:'all', recurrentEntityFilter:'all', search:'' };
+  let state = { mobileMenuOpen:false, user:null, csrf:'', page:'dashboard', dashboardTab:'overview', theme:localStorage.getItem('fp_theme')||'dark', sidebarCollapsed:localStorage.getItem('levelup_sidebar')==='1', txs:[], cats:[], recs:[], banks:[], creditCards:[], loading:false, filterType:'all', filterMonth:'all', filterCategory:'all', cardDebtFilter:'all', cardDebtStatusFilter:'all', recurrentKindFilter:'all', recurrentEntityFilter:'all', loanBankFilter:'all', loanStatusFilter:'all', search:'', recDateFrom:'', recDateTo:'' };
   document.documentElement.dataset.theme = state.theme;
 
   async function api(path, opts={}) {
@@ -131,7 +131,7 @@
     let arr = cardDebtItems();
     if(state.cardDebtFilter === 'manual') arr = arr.filter(r=>!r.tarjeta_id);
     else if(state.cardDebtFilter !== 'all') arr = arr.filter(r=>recBelongsToCard(r,state.cardDebtFilter));
-    return arr.filter(cardDebtMatchesStatus);
+    return filterByRecDate(arr.filter(cardDebtMatchesStatus));
   }
   function filteredTxs(){
     let arr = [...state.txs];
@@ -147,7 +147,7 @@
     const expense = arr.filter(t=>t.tipo==='expense').reduce((s,t)=>s+t.monto,0);
     return {income, expense, balance:income-expense, rate:income>0?((income-expense)/income*100).toFixed(1):'0'};
   }
-  function debt(recs=state.recs){ return recs.reduce((s,r)=>s+Math.max(0,r.cuotas_total-r.cuotas_pagadas)*r.cuota_mensual,0); }
+  function debt(recs=state.recs){ return recs.filter(r=>r.tipo!=='subscription').reduce((s,r)=>s+Math.max(0,r.cuotas_total-r.cuotas_pagadas)*r.cuota_mensual,0); }
   function pendingMonth(recs=state.recs){
     const cur = ym(today());
     return recs.reduce((s,r)=>{
@@ -156,12 +156,40 @@
       return s;
     },0);
   }
-  function activeMonthlyDebt(recs=state.recs){ return recs.filter(r=>Number(r.cuotas_pagadas||0)<Number(r.cuotas_total||0)).reduce((s,r)=>s+Number(r.cuota_mensual||0),0); }
+  function activeMonthlyDebt(recs=state.recs){
+    const currentMonthKey = ym(today());
+    return recs.reduce((s,r)=>{
+      const paid = Number(r.cuotas_pagadas||0), total = Number(r.cuotas_total||0);
+      if(paid >= total) return s;
+      let sum = 0;
+      for(let i=paid; i<total; i++){
+        const due = addMonthsDate(r.fecha_inicio || today(), i);
+        if(ym(due) <= currentMonthKey) sum += Number(r.cuota_mensual||0);
+        else break;
+      }
+      return s + sum;
+    },0);
+  }
+  function projectedMonthly(recs=state.recs){ return recs.filter(r=>Number(r.cuotas_pagadas||0)<Number(r.cuotas_total||0)).reduce((s,r)=>s+Number(r.cuota_mensual||0),0); }
+  function paidThisMonth(recs=state.recs){
+    const curMonth = ym(today());
+    return state.txs.reduce((sum, t) => {
+      if(t.tipo === 'expense' && ym(t.fecha) === curMonth) {
+        const desc = String(t.descripcion || '');
+        const matched = recs.some(r => {
+          const prefix = r.tipo === 'creditcard' ? 'Pago de tarjeta' : r.tipo === 'subscription' ? 'Pago de suscripción' : r.tipo === 'loan' ? 'Pago de préstamo' : 'Pago recurrente';
+          return desc.startsWith(`${prefix}: ${r.nombre}`);
+        });
+        if(matched) return sum + Number(t.monto||0);
+      }
+      return sum;
+    }, 0);
+  }
   function activeRecs(recs=state.recs){ return recs.filter(r=>Number(r.cuotas_pagadas||0)<Number(r.cuotas_total||0)); }
   function loanRecs(){ return state.recs.filter(r=>r.tipo==='loan'); }
   function fixedPaymentRecs(){ return state.recs.filter(r=>r.tipo==='subscription'); }
   function cardRecs(){ return state.recs.filter(r=>r.tipo==='creditcard'); }
-  function recurrentSummary(recs){ return { monthly:activeMonthlyDebt(recs), total:debt(recs), active:activeRecs(recs).length, count:recs.length }; }
+  function recurrentSummary(recs){ return { monthly:activeMonthlyDebt(recs), total:debt(recs), projected:projectedMonthly(recs), paid:paidThisMonth(recs), active:activeRecs(recs).length, count:recs.length }; }
   function months(){ return [...new Set(state.txs.map(t=>ml(t.fecha)))]; }
   function monthKey(d){ return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; }
   function monthLabelFromKey(k){ const [y,m] = String(k).split('-').map(Number); return `${MOS[(m||1)-1]} ${y||''}`.trim(); }
@@ -214,6 +242,7 @@
       dashboard:`<svg ${attrs}><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>`,
       tasks:`<svg ${attrs}><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>`,
       apps:`<svg ${attrs}><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></svg>`,
+      landmark:`<svg ${attrs}><line x1="3" x2="21" y1="22" y2="22"/><line x1="6" x2="6" y1="18" y2="11"/><line x1="10" x2="10" y1="18" y2="11"/><line x1="14" x2="14" y1="18" y2="11"/><line x1="18" x2="18" y1="18" y2="11"/><polygon points="12 2 20 7 4 7"/></svg>`,
       shield:`<svg ${attrs}><path d="M20 13c0 5-3.5 7.5-8 9-4.5-1.5-8-4-8-9V5l8-3 8 3z"/><path d="m9 12 2 2 4-4"/></svg>`,
       bug:`<svg ${attrs}><path d="m8 2 1.88 1.88"/><path d="M14.12 3.88 16 2"/><path d="M9 7.13v-1a3 3 0 1 1 6 0v1"/><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/><path d="M12 20v-9"/><path d="M6.53 9C4.6 9 3 7.4 3 5.47"/><path d="M20.97 5.47C20.97 7.4 19.4 9 17.47 9"/><path d="M6 13H2"/><path d="M22 13h-4"/></svg>`,
       settings:`<svg ${attrs}><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.38a2 2 0 0 0-.73-2.73l-.15-.09a2 2 0 0 1-1-1.74v-.51a2 2 0 0 1 1-1.72l.15-.1a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>`,
@@ -232,16 +261,20 @@
     const collapsed = state.sidebarCollapsed && window.innerWidth > 900;
     return `<div class="min-h-screen" style="background:var(--background)">
       <div class="mobileBackdrop" id="mobileBackdrop" style="${state.mobileMenuOpen?'':'display:none'}"></div>
-      <aside class="sidebar-mobile fixed left-0 top-0 bottom-0 h-screen flex flex-col overflow-hidden border-r sidebar-transition ${state.mobileMenuOpen?'mobile-open':''}" style="z-index:1000;width:${collapsed?'78px':'250px'};min-width:${collapsed?'78px':'250px'};max-width:${collapsed?'78px':'250px'};background:var(--card);border-color:var(--border)">
+      <aside class="sidebar-mobile fixed left-0 top-0 bottom-0 h-screen flex flex-col border-r sidebar-transition ${state.mobileMenuOpen?'mobile-open':''}" style="z-index:1000;width:${collapsed?'78px':'250px'};min-width:${collapsed?'78px':'250px'};max-width:${collapsed?'78px':'250px'};background:var(--card);border-color:var(--border)">
+        <button class="absolute -right-3.5 top-6 w-7 h-7 rounded-full border place-items-center cursor-pointer z-50 transition-all hover:scale-110 shadow-sm" id="collapseBtn" title="${collapsed?'Expandir menú':'Colapsar menú'}" style="${window.innerWidth > 900 ? 'display:grid;' : 'display:none;'} background:var(--card);border-color:var(--border);color:var(--muted-foreground)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="transform:${collapsed?'rotate(180deg)':'none'}"><path d="m15 18-6-6 6-6"/></svg>
+        </button>
         <div class="h-[78px] px-4 pt-4 pb-3 flex items-start gap-2.5 shrink-0 ${collapsed?'justify-center px-0':''}">
           <button class="w-9 h-9 min-w-[36px] rounded-xl bg-white border grid place-items-center overflow-hidden p-1 cursor-pointer shrink-0" style="border-color:var(--line)" data-page="dashboard" type="button" title="Ir al inicio"><img src="./assets/levelup-logo.png" alt="LevelUp Finance" class="w-full h-full object-contain"></button>
-          ${collapsed?'':`<div class="min-w-0 flex-1 pt-px"><b class="block text-sm leading-tight font-bold tracking-tight whitespace-nowrap overflow-hidden text-ellipsis" style="letter-spacing:-.04em">LevelUp Finance</b><span class="block mt-0.5 text-xs leading-tight whitespace-nowrap overflow-hidden text-ellipsis" style="color:var(--foreground)">Finanzas personales</span></div><button class="w-5 h-5 ml-auto mt-px border-0 bg-transparent grid place-items-center rounded-lg text-sm hover:bg-slate-100" id="collapseBtn" title="Colapsar menú" style="color:var(--foreground)">${collapsed?'›':'⌄'}</button>`}
+          ${collapsed?'':`<div class="min-w-0 flex-1 pt-px"><b class="block text-sm leading-tight font-bold tracking-tight whitespace-nowrap overflow-hidden text-ellipsis" style="letter-spacing:-.04em">LevelUp Finance</b><span class="block mt-0.5 text-xs leading-tight whitespace-nowrap overflow-hidden text-ellipsis" style="color:var(--foreground)">Finanzas personales</span></div>`}
         </div>
         <nav class="flex-1 ${collapsed?'px-3 items-center gap-1.5':'px-3.5 pb-4'} flex flex-col overflow-y-auto overflow-x-hidden">
           ${collapsed?'':`<div class="mx-2.5 mt-3.5 mb-2 text-xs font-medium" style="color:var(--muted-foreground)">General</div>`}
           ${navBtn('dashboard','Dashboard','dashboard')}
           ${navBtn('transactions','Transacciones','tasks')}
           ${navBtn('recurring','Recurrentes','apps')}
+          ${navBtn('loans','Deudas Bancarias','landmark')}
           ${navBtn('creditcard','Tarjeta','credit')}
           ${collapsed?'':`<div class="mx-2.5 mt-3.5 mb-2 text-xs font-medium" style="color:var(--muted-foreground)">Pages</div>`}
           ${navBtn('categories','Categorías','users')}
@@ -267,7 +300,9 @@
             <nav class="flex items-center gap-7 min-w-max" style="color:var(--muted-foreground)">
               <button class="border-0 bg-transparent text-base font-medium tracking-tight py-1.5 whitespace-nowrap ${state.page==='dashboard'?'font-semibold':''}" style="color:${state.page==='dashboard'?'var(--foreground)':'inherit'}" data-page="dashboard">Overview</button>
               <button class="border-0 bg-transparent text-base font-medium tracking-tight py-1.5 whitespace-nowrap ${state.page==='transactions'?'font-semibold':''}" style="color:${state.page==='transactions'?'var(--foreground)':'inherit'}" data-page="transactions">Transacciones</button>
-              <button class="border-0 bg-transparent text-base font-medium tracking-tight py-1.5 whitespace-nowrap ${state.page==='recurring'||state.page==='creditcard'?'font-semibold':''}" style="color:${state.page==='recurring'||state.page==='creditcard'?'var(--foreground)':'inherit'}" data-page="recurring">Recurrentes</button>
+              <button class="border-0 bg-transparent text-base font-medium tracking-tight py-1.5 whitespace-nowrap ${state.page==='loans'?'font-semibold':''}" style="color:${state.page==='loans'?'var(--foreground)':'inherit'}" data-page="loans">Deudas Bancarias</button>
+              <button class="border-0 bg-transparent text-base font-medium tracking-tight py-1.5 whitespace-nowrap ${state.page==='creditcard'?'font-semibold':''}" style="color:${state.page==='creditcard'?'var(--foreground)':'inherit'}" data-page="creditcard">Tarjetas</button>
+              <button class="border-0 bg-transparent text-base font-medium tracking-tight py-1.5 whitespace-nowrap ${state.page==='recurring'?'font-semibold':''}" style="color:${state.page==='recurring'?'var(--foreground)':'inherit'}" data-page="recurring">Fijos</button>
             </nav>
           </div>
           <div class="flex-1 hidden lg:block"></div>
@@ -306,6 +341,7 @@
     if(state.page==='transactions') return transactionsPage();
     if(state.page==='recurring') return recurringPage(false);
     if(state.page==='creditcard') return recurringPage(true);
+    if(state.page==='loans') return loansPage();
     if(state.page==='categories') return categoriesPage();
     if(state.page==='settings') return settingsPage();
     return dashboardPage();
@@ -504,18 +540,24 @@
   /* === Debt Panel === */
   function recurrentDebtPanel(){
     const loans = recurrentSummary(loanRecs()), fixed = recurrentSummary(fixedPaymentRecs()), cards = recurrentSummary(cardRecs());
-    const debtCard = (icon, title, sub, m1l, m1v, m2l, m2v, active, count, colorClass) =>
+    const debtCard = (icon, title, sub, m1l, m1v, m2l, m2v, m3l, m3v, m4l, m4v) =>
       `<article class="p-4 rounded-2xl border flex flex-col justify-between transition-all hover:-translate-y-px" style="border-color:var(--line);background:var(--card)">
         <div class="flex items-center gap-3 mb-4"><span class="w-10 h-10 rounded-xl grid place-items-center text-xl shrink-0" style="background:var(--card2)">${icon}</span><div><h3 class="m-0 text-base">${title}</h3><p class="m-0 mt-1 text-xs" style="color:var(--muted-foreground)">${sub}</p></div></div>
-        <div class="grid grid-cols-2 gap-2.5"><div class="p-3 rounded-xl" style="background:var(--card2)"><span class="block text-xs font-semibold mb-1.5" style="color:var(--muted-foreground)">${m1l}</span><b class="block font-mono text-xl">${m1v}</b></div><div class="p-3 rounded-xl" style="background:var(--card2)"><span class="block text-xs font-semibold mb-1.5" style="color:var(--muted-foreground)">${m2l}</span><b class="block font-mono text-xl">${m2v}</b></div></div>
-        <div class="flex justify-between gap-2.5 mt-3 pt-3 border-t text-xs font-bold" style="color:var(--muted-foreground);border-color:var(--line)"><span>${active} activos</span><span>${count} registrados</span></div>
+        <div class="grid grid-cols-2 gap-2.5 mb-2.5">
+          <div class="p-3 rounded-xl" style="background:var(--card2)"><span class="block text-[10px] uppercase tracking-wider font-semibold mb-1" style="color:var(--muted-foreground)">${m1l}</span><b class="block font-mono text-sm lg:text-base truncate">${m1v}</b></div>
+          <div class="p-3 rounded-xl" style="background:var(--card2)"><span class="block text-[10px] uppercase tracking-wider font-semibold mb-1" style="color:var(--muted-foreground)">${m2l}</span><b class="block font-mono text-sm lg:text-base truncate">${m2v}</b></div>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div class="p-3 rounded-xl" style="background:var(--card2)"><span class="block text-[10px] uppercase tracking-wider font-semibold mb-1" style="color:var(--muted-foreground)">${m3l}</span><b class="block font-mono text-sm lg:text-base text-green-500 truncate">${m3v}</b></div>
+          <div class="p-3 rounded-xl" style="background:var(--card2)"><span class="block text-[10px] uppercase tracking-wider font-semibold mb-1" style="color:var(--muted-foreground)">${m4l}</span><b class="block font-mono text-sm lg:text-base text-red-400 truncate">${m4v}</b></div>
+        </div>
       </article>`;
     return `<section class="my-4 p-5 rounded-2xl border" style="background:var(--card);border-color:var(--line);box-shadow:var(--shadow)">
       <div class="flex justify-between items-center gap-4 mb-4"><div><h2 class="text-xl font-bold tracking-tight m-0">Deudas y pagos recurrentes</h2><p class="text-sm mt-1.5 m-0" style="color:var(--muted-foreground)">Separado por préstamos bancarios, pagos fijos mensuales y tarjetas.</p></div><button class="h-10 px-4 rounded-xl border font-bold text-sm" style="background:var(--card);color:var(--foreground);border-color:var(--border)" data-page="recurring">Ver recurrentes</button></div>
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-3.5">
-        ${debtCard('🏦','Préstamos / bancos','Deuda recurrente bancaria','Deuda mensual',fmt(loans.monthly),'Deuda total',fmt(loans.total),loans.active,loans.count)}
-        ${debtCard('📌','Pagos fijos mensuales','Servicios, suscripciones y cuotas fijas','Pago mensual',fmt(fixed.monthly),'Total pendiente',fmt(fixed.total),fixed.active,fixed.count)}
-        ${debtCard('💳','Tarjetas','Compras o pagos con tarjeta','Pago mensual',fmt(cards.monthly),'Deuda total',fmt(cards.total),cards.active,cards.count)}
+        ${debtCard('🏦','Préstamos / bancos','Deuda recurrente bancaria','Deuda total',fmt(loans.total),'Total mensual',fmt(loans.projected),'Pagado del mes',fmt(loans.paid),'Pendiente mes',fmt(loans.monthly))}
+        ${debtCard('📌','Pagos fijos mensuales','Suscripciones y cuotas fijas','Deuda total',fmt(fixed.total),'Total mensual',fmt(fixed.projected),'Pagado del mes',fmt(fixed.paid),'Pendiente mes',fmt(fixed.monthly))}
+        ${debtCard('💳','Tarjetas','Compras o pagos con tarjeta','Deuda total',fmt(cards.total),'Total mensual',fmt(cards.projected),'Pagado del mes',fmt(cards.paid),'Pendiente mes',fmt(cards.monthly))}
       </div>
     </section>`;
   }
@@ -727,13 +769,13 @@
 
     return `<div class="p-5 rounded-2xl border mb-4" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
-        <div class="w-full">
+        <div class="w-full min-w-0">
             <label>Tarjeta asociada</label>
             <div class="flex flex-auto justify-start border rounded-xl w-full p-1 gap-1 overflow-x-auto" style="border-color:var(--border);background:var(--card2);height:42px">
                 ${cardFilterButtons.join('')}
             </div>
         </div>
-        <div class="w-full">
+        <div class="w-full min-w-0">
             <label>Estado</label>
             <div class="flex flex-auto justify-evenly border rounded-xl w-full p-1 gap-1" style="border-color:var(--border);background:var(--card2);height:42px">
                 ${statusFilterButtons}
@@ -748,7 +790,7 @@
   function recurrentFilterPanel(arr){
     return `<div class="p-5 rounded-2xl border mb-4" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
-        <div class="w-full">
+        <div class="w-full min-w-0">
             <label>Filtrar por tipo</label>
             <div class="flex flex-auto justify-evenly border rounded-xl w-full p-1 gap-1" style="border-color:var(--border);background:var(--card2);height:42px">
                 <button class="${state.recurrentKindFilter==='all'?'bg-blue-600 text-white shadow-sm':'bg-transparent hover:bg-black/5 dark:hover:bg-white/5'} border-none px-2 rounded-lg w-full text-sm font-semibold transition-all" style="${state.recurrentKindFilter==='all'?'':'color:var(--foreground)'}" data-rec-kind="all">
@@ -765,7 +807,7 @@
                 </button>
             </div>
         </div>
-        <div class="w-full">
+        <div class="w-full min-w-0">
             <label>Detalle</label>
             <select id="recurrentEntityFilter">${recurrentDetailOptions(state.recurrentKindFilter || 'all')}</select>
         </div>
@@ -773,16 +815,57 @@
     </div>`;
   }
   function recurrentDetailOptions(kind){
-    if(kind==='creditcard'){ const opts=[`<option value="all" ${state.recurrentEntityFilter==='all'?'selected':''}>Todas las tarjetas</option>`]; state.creditCards.forEach(c=>opts.push(`<option value="${c.id}" ${String(state.recurrentEntityFilter)===String(c.id)?'selected':''}>${esc(creditCardLabel(c))}</option>`)); if(manualCardDebtItems().length) opts.push(`<option value="manual" ${state.recurrentEntityFilter==='manual'?'selected':''}>Sin tarjeta asignada</option>`); return opts.join(''); }
-    if(kind==='loan'){ const opts=[`<option value="all" ${state.recurrentEntityFilter==='all'?'selected':''}>Todos los bancos</option>`]; state.banks.forEach(b=>opts.push(`<option value="${b.id}" ${String(state.recurrentEntityFilter)===String(b.id)?'selected':''}>${esc(b.nombre)}</option>`)); opts.push(`<option value="manual" ${state.recurrentEntityFilter==='manual'?'selected':''}>Sin banco asignado</option>`); return opts.join(''); }
-    return `<option value="all" selected>Todos</option>`;
+    const isAll = state.recurrentEntityFilter === 'all' || !state.recurrentEntityFilter ? 'selected' : '';
+    const isPaid = state.recurrentEntityFilter === 'paid' ? 'selected' : '';
+    const isOverdue = state.recurrentEntityFilter === 'overdue' ? 'selected' : '';
+    const extras = `<option value="paid" ${isPaid}>Pagados del mes / Al día</option><option value="overdue" ${isOverdue}>Pendientes / Vencidos del mes</option>`;
+    
+    if(kind==='creditcard'){ const opts=[`<option value="all" ${isAll}>Todas las tarjetas</option>`]; state.creditCards.forEach(c=>opts.push(`<option value="${c.id}" ${String(state.recurrentEntityFilter)===String(c.id)?'selected':''}>${esc(creditCardLabel(c))}</option>`)); if(manualCardDebtItems().length) opts.push(`<option value="manual" ${state.recurrentEntityFilter==='manual'?'selected':''}>Sin tarjeta asignada</option>`); return opts.join('') + `<option disabled>──────────</option>` + extras; }
+    if(kind==='loan'){ const opts=[`<option value="all" ${isAll}>Todos los bancos</option>`]; state.banks.forEach(b=>opts.push(`<option value="${b.id}" ${String(state.recurrentEntityFilter)===String(b.id)?'selected':''}>${esc(b.nombre)}</option>`)); opts.push(`<option value="manual" ${state.recurrentEntityFilter==='manual'?'selected':''}>Sin banco asignado</option>`); return opts.join('') + `<option disabled>──────────</option>` + extras; }
+    return `<option value="all" ${isAll}>Todos</option>${extras}`;
   }
   function recurrentFilteredItems(){
     let arr = [...state.recs]; const kind = state.recurrentKindFilter || 'all'; const detail = state.recurrentEntityFilter || 'all';
     if(kind !== 'all') arr = arr.filter(r=>r.tipo === kind);
-    if(kind === 'creditcard' && detail !== 'all'){ if(detail === 'manual') arr = arr.filter(r=>!r.tarjeta_id); else arr = arr.filter(r=>recBelongsToCard(r, detail)); }
-    if(kind === 'loan' && detail !== 'all'){ if(detail === 'manual') arr = arr.filter(r=>!r.banco_id && !r.banco_nombre); else arr = arr.filter(r=>String(r.banco_id || '') === String(detail)); }
-    return arr;
+    
+    if(detail === 'paid'){
+      arr = arr.filter(r => {
+        const paid = Number(r.cuotas_pagadas||0);
+        const total = Number(r.cuotas_total||0);
+        if (paid >= total && r.tipo !== 'subscription') return true; // Completados
+        if (paid === 0 && ym(r.fecha_inicio) > ym(today())) return false; // Excluye deudas que inician a futuro
+        
+        const due = nextRecDueDate(r);
+        return due && ym(due) > ym(today());
+      });
+    } else if(detail === 'overdue'){
+      arr = arr.filter(r => {
+        const done = Number(r.cuotas_pagadas||0) >= Number(r.cuotas_total||0);
+        if (done) return false;
+        if (ym(r.fecha_inicio) > ym(today())) return false; // Excluye deudas que inician a futuro
+        const due = nextRecDueDate(r);
+        return due && ym(due) <= ym(today());
+      });
+    } else if(detail !== 'all'){
+      if(kind === 'creditcard'){ if(detail === 'manual') arr = arr.filter(r=>!r.tarjeta_id); else arr = arr.filter(r=>recBelongsToCard(r, detail)); }
+      if(kind === 'loan'){ if(detail === 'manual') arr = arr.filter(r=>!r.banco_id && !r.banco_nombre); else arr = arr.filter(r=>String(r.banco_id || '') === String(detail)); }
+    }
+    return filterByRecDate(arr);
+  }
+
+  function tableDateFilter(){
+    const hasFilter = state.recDateFrom || state.recDateTo;
+    return `<div class="flex justify-end items-center gap-3 mb-3 flex-wrap">
+      <div class="flex items-center gap-2">
+          <label class="text-[10px] font-bold uppercase tracking-wider" style="color:var(--muted-foreground)">Vence desde</label>
+          <input type="date" id="recDateFrom" value="${state.recDateFrom}" class="h-9 text-xs rounded-xl px-2.5 w-auto border outline-none cursor-pointer" style="background:var(--card);border-color:var(--border);color:var(--foreground);">
+      </div>
+      <div class="flex items-center gap-2">
+          <label class="text-[10px] font-bold uppercase tracking-wider" style="color:var(--muted-foreground)">Hasta</label>
+          <input type="date" id="recDateTo" value="${state.recDateTo}" class="h-9 text-xs rounded-xl px-2.5 w-auto border outline-none cursor-pointer" style="background:var(--card);border-color:var(--border);color:var(--foreground);">
+      </div>
+      ${hasFilter ? `<button id="clearDateFilter" class="h-9 px-3 text-xs rounded-xl border font-bold transition-all hover:bg-red-500/10 text-red-500 flex items-center gap-1.5" style="border-color:rgba(239,68,68,.25);background:rgba(239,68,68,.05)" title="Limpiar filtro de fechas"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg> Limpiar</button>` : ''}
+    </div>`;
   }
 
   function recurringPage(onlyCard){
@@ -848,9 +931,9 @@
           </thead>
           <tbody class="text-sm" style="color:var(--foreground)">${rows}</tbody>
         </table>
-        <div class="flex justify-between items-center px-4 py-3 border-t text-sm" style="border-color:var(--border);color:var(--muted-foreground)">
+        <div class="flex justify-between items-center px-4 py-3 border-t text-sm flex-wrap gap-2" style="border-color:var(--border);color:var(--muted-foreground)">
           <span>Mostrando ${items.length} deuda${items.length!==1?'s':''}</span>
-          <span class="font-mono font-bold" style="color:var(--foreground)">Total pendiente: ${fmt(items.reduce((s,r)=>s+Math.max(0,Number(r.cuotas_total||0)-Number(r.cuotas_pagadas||0))*Number(r.cuota_mensual||0),0))}</span>
+          <div class="font-mono font-bold" style="color:var(--foreground)"><span class="mr-4" style="color:var(--blue)">Pendiente mes: ${fmt(activeMonthlyDebt(items))}</span><span>Total pendiente: ${fmt(items.reduce((s,r)=>s+Math.max(0,Number(r.cuotas_total||0)-Number(r.cuotas_pagadas||0))*Number(r.cuota_mensual||0),0))}</span></div>
         </div>
       </div>`;
     }
@@ -870,6 +953,7 @@
         const icon = r.tipo==='creditcard'?'💳':r.tipo==='subscription'?'📌':'🏦';
         const statusColor = done ? 'bg-green-100 text-green-700' : (due && parseLocal(due) < parseLocal(today()) ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700');
         const statusLabel = done ? 'Pagado' : (due && parseLocal(due) < parseLocal(today()) ? 'Vencido' : 'Activo');
+        const isSub = r.tipo === 'subscription';
 
         return `<tr class="border-b hover:bg-gray-50 dark:hover:bg-slate-800/50 transition-colors" style="border-color:var(--border)">
           <td class="py-3 px-4 text-left">
@@ -879,12 +963,12 @@
           <td class="py-3 px-4 text-left text-xs" style="color:var(--muted-foreground)">${esc(detailLabel)}</td>
           <td class="py-3 px-4 text-left text-sm">${dueText}</td>
           <td class="py-3 px-4 text-left font-mono text-sm font-semibold">${fmt(r.cuota_mensual)}</td>
-          <td class="py-3 px-4 text-left font-mono text-sm font-semibold">${fmt(rem)}</td>
+          <td class="py-3 px-4 text-left font-mono text-sm font-semibold">${isSub ? '-' : fmt(rem)}</td>
           <td class="py-3 px-4 text-left">
-            <div class="flex items-center gap-2">
+            ${isSub ? `<span class="text-xs font-bold text-gray-500 whitespace-nowrap">∞ Recurrente</span>` : `<div class="flex items-center gap-2">
               <div class="w-20 h-2 rounded-full overflow-hidden" style="background:var(--muted)"><div class="h-full rounded-full transition-all" style="width:${Math.min(100,pct)}%;background:${r.tipo==='creditcard'?'var(--violet)':'var(--blue)'}"></div></div>
               <span class="text-xs font-bold whitespace-nowrap">${r.cuotas_pagadas}/${r.cuotas_total}</span>
-            </div>
+            </div>`}
           </td>
           <td class="py-3 px-4 text-left">
             <span class="inline-block px-2 py-0.5 rounded-md text-xs font-bold ${statusColor}">${statusLabel}</span>
@@ -916,9 +1000,9 @@
           </thead>
           <tbody class="text-sm" style="color:var(--foreground)">${rows}</tbody>
         </table>
-        <div class="flex justify-between items-center px-4 py-3 border-t text-sm" style="border-color:var(--border);color:var(--muted-foreground)">
+        <div class="flex justify-between items-center px-4 py-3 border-t text-sm flex-wrap gap-2" style="border-color:var(--border);color:var(--muted-foreground)">
           <span>Mostrando ${items.length} registro${items.length!==1?'s':''}</span>
-          <span class="font-mono font-bold" style="color:var(--foreground)">Total pendiente: ${fmt(items.reduce((s,r)=>s+Math.max(0,Number(r.cuotas_total||0)-Number(r.cuotas_pagadas||0))*Number(r.cuota_mensual||0),0))}</span>
+          <div class="font-mono font-bold" style="color:var(--foreground)"><span class="mr-4" style="color:var(--blue)">Pendiente mes: ${fmt(activeMonthlyDebt(items))}</span><span>Total pendiente: ${fmt(items.filter(r=>r.tipo!=='subscription').reduce((s,r)=>s+Math.max(0,Number(r.cuotas_total||0)-Number(r.cuotas_pagadas||0))*Number(r.cuota_mensual||0),0))}</span></div>
         </div>
       </div>`;
     }
@@ -926,12 +1010,160 @@
     return `<div class="flex justify-between items-center gap-3 mb-5 flex-wrap"><h1 class="text-3xl font-bold tracking-tight m-0">${title}</h1>${actions}</div>
       ${onlyCard ? creditCardsPanel() : ''}
       ${onlyCard ? cardDebtFilterPanel(arr) : recurrentFilterPanel(arr)}
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4 cards-responsive">
-        ${card('Deuda total',fmt(debt(arr)),'Total pendiente')}
-        ${card('Deuda mensual',fmt(activeMonthlyDebt(arr)),'Cuotas activas')}
-        ${card('Activos',String(arr.filter(r=>r.cuotas_pagadas<r.cuotas_total).length),'Registros vigentes')}
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-4 cards-responsive">
+        ${(!onlyCard && state.recurrentKindFilter === 'subscription') ? 
+          `${card('Gasto mensual',fmt(projectedMonthly(arr)),'Proyección del mes')}
+           ${card('Pendiente mes',fmt(activeMonthlyDebt(arr)),'Por pagar este mes')}
+           ${card('Pagado en el mes',fmt(paidThisMonth(arr)),'Abonado este mes')}
+           ${card('Suscripciones activas',String(arr.filter(r=>r.cuotas_pagadas<r.cuotas_total).length),'Registros vigentes')}` : 
+          `${card('Deuda total',fmt(debt(arr)),'Total pendiente global')}
+           ${card('Pendiente mes',fmt(activeMonthlyDebt(arr)),'Por pagar este mes')}
+           ${card('Pagado en el mes',fmt(paidThisMonth(arr)),'Abonado este mes')}
+           ${card('Activos',String(arr.filter(r=>r.cuotas_pagadas<r.cuotas_total).length),'Registros vigentes')}`
+        }
       </div>
+      ${tableDateFilter()}
       ${onlyCard ? cardDebtTable(arr) : recurrentCardList(arr)}`;
+  }
+
+  /* === Loans Filters === */
+  function loanDebtStatus(r){
+    const paid = Number(r.cuotas_pagadas || 0) >= Number(r.cuotas_total || 0);
+    if(paid) return 'paid';
+    const due = nextRecDueDate(r);
+    if(due && parseLocal(due) < parseLocal(today())) return 'overdue';
+    if(due && ym(due) === nextMonthKey()) return 'next_month';
+    return 'pending';
+  }
+  function filterByRecDate(arr) {
+    if (state.recDateFrom) arr = arr.filter(r => { const due = nextRecDueDate(r); return due && parseLocal(due) >= parseLocal(state.recDateFrom); });
+    if (state.recDateTo) arr = arr.filter(r => { const due = nextRecDueDate(r); return due && parseLocal(due) <= parseLocal(state.recDateTo); });
+    return arr;
+  }
+  function loanDebtFilteredItems(){
+    let arr = loanRecs();
+    if(state.loanBankFilter === 'manual') arr = arr.filter(r=>!r.banco_id);
+    else if(state.loanBankFilter !== 'all') arr = arr.filter(r=>String(r.banco_id || '') === String(state.loanBankFilter));
+    const f = state.loanStatusFilter || 'all';
+    if (f === 'pending') arr = arr.filter(r => Number(r.cuotas_pagadas || 0) < Number(r.cuotas_total || 0));
+    else if(f !== 'all') arr = arr.filter(r => loanDebtStatus(r) === f);
+    return filterByRecDate(arr);
+  }
+  function loanDebtFilterPanel(){
+    const bankFilterButtons = [];
+    bankFilterButtons.push(`<button class="${state.loanBankFilter==='all'?'bg-blue-600 text-white shadow-sm':'bg-transparent hover:bg-black/5 dark:hover:bg-white/5'} border-none px-3 rounded-lg text-sm font-semibold transition-all whitespace-nowrap" style="${state.loanBankFilter==='all'?'':'color:var(--foreground)'}" data-loan-bank-filter="all">Todos</button>`);
+    state.banks.forEach(b => {
+      bankFilterButtons.push(`<button class="${String(state.loanBankFilter)===String(b.id)?'bg-blue-600 text-white shadow-sm':'bg-transparent hover:bg-black/5 dark:hover:bg-white/5'} border-none px-3 rounded-lg text-sm font-semibold transition-all whitespace-nowrap" style="${String(state.loanBankFilter)===String(b.id)?'':'color:var(--foreground)'}" data-loan-bank-filter="${b.id}">${esc(b.nombre)}</button>`);
+    });
+    if (loanRecs().filter(r=>!r.banco_id).length) {
+      bankFilterButtons.push(`<button class="${state.loanBankFilter==='manual'?'bg-blue-600 text-white shadow-sm':'bg-transparent hover:bg-black/5 dark:hover:bg-white/5'} border-none px-3 rounded-lg text-sm font-semibold transition-all whitespace-nowrap" style="${state.loanBankFilter==='manual'?'':'color:var(--foreground)'}" data-loan-bank-filter="manual">Sin asignar</button>`);
+    }
+    const statusOptions = [ { value: 'all', label: 'Todos' }, { value: 'pending', label: 'Pendiente' }, { value: 'next_month', label: 'Próx. mes' }, { value: 'overdue', label: 'Vencido' }, { value: 'paid', label: 'Pagado' } ];
+    const statusFilterButtons = statusOptions.map(opt => `<button class="${state.loanStatusFilter===opt.value?'bg-blue-600 text-white shadow-sm':'bg-transparent hover:bg-black/5 dark:hover:bg-white/5'} border-none px-2 rounded-lg w-full text-sm font-semibold transition-all whitespace-nowrap" style="${state.loanStatusFilter===opt.value?'':'color:var(--foreground)'}" data-loan-status-filter="${opt.value}">${esc(opt.label)}</button>`).join('');
+    return `<div class="p-5 rounded-2xl border mb-4" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+        <div class="w-full min-w-0"><label>Banco asociado</label><div class="flex flex-auto justify-start border rounded-xl w-full p-1 gap-1 overflow-x-auto" style="border-color:var(--border);background:var(--card2);height:42px">${bankFilterButtons.join('')}</div></div>
+        <div class="w-full min-w-0"><label>Estado</label><div class="flex flex-auto justify-evenly border rounded-xl w-full p-1 gap-1 overflow-x-auto" style="border-color:var(--border);background:var(--card2);height:42px">${statusFilterButtons}</div></div>
+      </div>
+    </div>`;
+  }
+
+  /* === Loans Page === */
+  function loansPanel(items) {
+    if(!items.length) return '';
+    let html = '';
+    items.forEach(r => {
+      const banco = esc(loanBankLabel(r) || 'Banco');
+      const nombre = esc(r.nombre);
+      const total = Number(r.cuotas_total||1);
+      const pagadas = Number(r.cuotas_pagadas||0);
+      const pct = Math.min(100, Math.round((pagadas / total) * 100));
+      const cuota = fmt(r.cuota_mensual);
+      const pendiente = fmt(Math.max(0, total - pagadas) * Number(r.cuota_mensual||0));
+      const done = pagadas >= total;
+
+      html += '<div class="flex flex-col gap-2">';
+      html +=   '<div class="relative w-full aspect-[1.58] rounded-xl p-4 text-white shadow-md flex flex-col justify-between overflow-hidden transition-transform hover:-translate-y-1 cursor-default" style="background: linear-gradient(135deg, #0f172a 0%, #334155 100%); border-left: 6px solid #3b82f6;">';
+      html +=     '<div class="absolute inset-0 bg-gradient-to-tr from-white/5 to-transparent pointer-events-none"></div>';
+      html +=     '<div class="flex justify-between items-start relative z-10">';
+      html +=       '<div class="text-[10px] font-bold tracking-widest uppercase opacity-80 truncate pr-2">' + banco + '</div>';
+      html +=       '<div class="text-[10px] font-black tracking-widest opacity-70 border border-white/20 px-1.5 py-0.5 rounded">PRÉSTAMO</div>';
+      html +=     '</div>';
+      html +=     '<div class="text-lg sm:text-xl font-bold opacity-95 relative z-10 leading-tight mt-2 line-clamp-2">' + nombre + '</div>';
+      html +=     '<div class="w-full relative z-10 mt-auto mb-2">';
+      html +=       '<div class="flex justify-between text-[9px] mb-1.5 opacity-80 uppercase tracking-widest font-semibold"><span>Progreso (' + pct + '%)</span><span>' + pagadas + ' / ' + total + ' cuotas</span></div>';
+      html +=       '<div class="w-full h-1.5 bg-black/40 rounded-full overflow-hidden"><div class="h-full bg-blue-400 rounded-full" style="width:' + pct + '%"></div></div>';
+      html +=     '</div>';
+      html +=     '<div class="flex justify-between items-end w-full relative z-10">';
+      html +=       '<div class="flex flex-col min-w-0 flex-1 pr-2"><span class="text-[8px] uppercase tracking-widest opacity-70 font-semibold mb-0.5">Cuota Mensual</span><span class="whitespace-nowrap text-sm font-semibold tracking-widest">' + cuota + '</span></div>';
+      html +=       '<div class="flex flex-col shrink-0 text-right"><span class="text-[8px] uppercase tracking-widest opacity-70 font-semibold mb-0.5">Pendiente</span><span class="whitespace-nowrap text-sm font-semibold tracking-widest text-blue-200">' + pendiente + '</span></div>';
+      html +=     '</div>';
+      html +=   '</div>';
+      html +=   '<div class="flex gap-1.5 px-0.5">';
+      html +=     '<button class="flex-1 h-8 px-2 text-[11px] rounded-lg border font-bold transition-all hover:bg-black/5 dark:hover:bg-white/5" style="border-color:var(--border);background:var(--card);color:var(--foreground)" data-edit-loan="' + r.id + '">Editar</button>';
+      if(!done) html += '<button class="flex-1 h-8 px-2 text-[11px] rounded-lg border font-bold transition-all hover:bg-green-50 hover:border-green-300 text-green-600" style="border-color:var(--border);background:var(--card)" data-pay-rec="' + r.id + '">Pagar cuota</button>';
+      html +=     '<button class="w-8 h-8 rounded-lg border grid place-items-center transition-all hover:bg-red-500/10 text-red-500" style="border-color:rgba(239,68,68,.25);background:rgba(239,68,68,.1)" data-del-rec="' + r.id + '" title="Eliminar"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg></button>';
+      html +=   '</div>';
+      html += '</div>';
+    });
+    return '<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 mb-6 cards-responsive">' + html + '</div>';
+  }
+
+  function loansPage() {
+    const arr = loanDebtFilteredItems();
+    const pendingM = activeMonthlyDebt(arr);
+    const paidM = paidThisMonth(arr);
+    const totalM = pendingM + paidM;
+    const rows = arr.map(r=>{
+      const pct=Math.round((Number(r.cuotas_pagadas||0)/Number(r.cuotas_total||1))*100);
+      const rem=Math.max(0,Number(r.cuotas_total||0)-Number(r.cuotas_pagadas||0))*Number(r.cuota_mensual||0);
+      const done=Number(r.cuotas_pagadas||0)>=Number(r.cuotas_total||0);
+      const due = nextRecDueDate(r);
+      const dueText = done ? 'Completado' : formatDateHuman(due);
+      const statusColor = done ? 'bg-green-100 text-green-700' : (due && parseLocal(due) < parseLocal(today()) ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700');
+      const statusLabel = done ? 'Pagado' : (due && parseLocal(due) < parseLocal(today()) ? 'Vencido' : 'Activo');
+      return `<tr class="border-b hover:bg-gray-50 dark:hover:bg-slate-800/50 transition-colors" style="border-color:var(--border)">
+        <td class="py-3 px-4 text-left"><div class="font-semibold text-sm">🏦 ${esc(r.nombre)}</div><div class="text-xs mt-0.5" style="color:var(--muted-foreground)">${esc(r.categoria)}${r.notas?' · '+esc(r.notas):''}</div></td>
+        <td class="py-3 px-4 text-left text-xs" style="color:var(--muted-foreground)">${esc(loanBankLabel(r))}</td>
+        <td class="py-3 px-4 text-left text-sm">${dueText}</td>
+        <td class="py-3 px-4 text-left font-mono text-sm font-semibold">${fmt(r.cuota_mensual)}</td>
+        <td class="py-3 px-4 text-left font-mono text-sm font-semibold">${fmt(rem)}</td>
+        <td class="py-3 px-4 text-left"><div class="flex items-center gap-2"><div class="w-20 h-2 rounded-full overflow-hidden" style="background:var(--muted)"><div class="h-full rounded-full transition-all" style="width:${Math.min(100,pct)}%;background:var(--blue)"></div></div><span class="text-xs font-bold whitespace-nowrap">${r.cuotas_pagadas}/${r.cuotas_total}</span></div></td>
+        <td class="py-3 px-4 text-left"><span class="inline-block px-2 py-0.5 rounded-md text-xs font-bold ${statusColor}">${statusLabel}</span></td>
+        <td class="py-3 px-4 text-center"><div class="flex items-center justify-center gap-1">
+          ${!done?`<button class="w-7 h-7 rounded-lg border grid place-items-center transition-colors hover:bg-green-50 hover:text-green-600 hover:border-green-300" style="border-color:var(--border);color:var(--foreground)" data-pay-rec="${r.id}" title="Pagar cuota"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></button>`:''}
+          ${r.cuotas_pagadas>0?`<button class="w-7 h-7 rounded-lg border grid place-items-center transition-colors hover:bg-amber-50 hover:text-amber-600 hover:border-amber-300" style="border-color:var(--border);color:var(--foreground)" data-unpay-rec="${r.id}" title="Desmarcar cuota"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg></button>`:''}
+          <button class="w-7 h-7 rounded-lg border grid place-items-center transition-colors hover:bg-blue-50 hover:text-blue-600 hover:border-blue-300" style="border-color:var(--border);color:var(--foreground)" data-edit-loan="${r.id}" title="Editar"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg></button>
+          <button class="w-7 h-7 rounded-lg border grid place-items-center transition-colors hover:bg-red-50 hover:text-red-500 hover:border-red-300" style="border-color:var(--border);color:var(--foreground)" data-del-rec="${r.id}" title="Eliminar"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg></button>
+        </div></td>
+      </tr>`;
+    }).join('');
+
+    const tableHtml = arr.length ? `<div class="overflow-x-auto rounded-xl border" style="background:var(--card);border-color:var(--border);box-shadow:var(--shadow)">
+      <table class="w-full table-auto">
+        <thead>
+          <tr class="text-xs uppercase tracking-wider" style="background:var(--muted);color:var(--muted-foreground)">
+            <th class="py-3 px-4 text-left font-bold">Nombre</th><th class="py-3 px-4 text-left font-bold">Banco</th><th class="py-3 px-4 text-left font-bold">Vencimiento</th><th class="py-3 px-4 text-left font-bold">Cuota</th><th class="py-3 px-4 text-left font-bold">Saldo</th><th class="py-3 px-4 text-left font-bold">Progreso</th><th class="py-3 px-4 text-left font-bold">Estado</th><th class="py-3 px-4 text-center font-bold">Acciones</th>
+          </tr>
+        </thead>
+        <tbody class="text-sm" style="color:var(--foreground)">${rows}</tbody>
+      </table>
+      <div class="flex justify-between items-center px-4 py-3 border-t text-sm flex-wrap gap-2" style="border-color:var(--border);color:var(--muted-foreground)">
+        <span>Mostrando ${arr.length} préstamo${arr.length!==1?'s':''}</span>
+        <div class="font-mono font-bold" style="color:var(--foreground)"><span class="mr-4" style="color:var(--blue)">Pendiente mes: ${fmt(activeMonthlyDebt(arr))}</span><span>Total pendiente: ${fmt(arr.reduce((s,r)=>s+Math.max(0,Number(r.cuotas_total||0)-Number(r.cuotas_pagadas||0))*Number(r.cuota_mensual||0),0))}</span></div>
+      </div>
+    </div>` : '<div class="p-6 rounded-2xl border text-center" style="background:var(--card);border-color:var(--border);color:var(--muted-foreground)">Sin préstamos registrados</div>';
+
+    return '<div class="flex justify-between items-center gap-3 mb-5 flex-wrap"><h1 class="text-3xl font-bold tracking-tight m-0">Deudas Bancarias</h1><button class="h-10 px-4 rounded-xl font-bold text-sm" style="background:var(--primary);color:var(--primary-foreground)" data-open="loan">+ Nueva deuda</button></div>' +
+      loanDebtFilterPanel() +
+      loansPanel(arr) +
+      '<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-4 cards-responsive">' +
+          card('Pago total del mes',fmt(totalM),'Proyección de este mes') +
+          card('Pagado del mes',fmt(paidM),'Abonado este mes') +
+          card('Pendiente del mes',fmt(pendingM),'Por pagar este mes') +
+          card('Deuda total',fmt(debt(arr)),'Pendiente global de préstamos') +
+      '</div>' +
+      tableDateFilter() + tableHtml;
   }
 
   /* === Categories === */
@@ -993,10 +1225,16 @@
     $$('[data-del-tx]').forEach(b=>b.onclick=()=>del('transactions.php', b.dataset.delTx));
     $$('[data-del-cat]').forEach(b=>b.onclick=()=>del('categories.php', b.dataset.delCat));
     $$('[data-edit-rec]').forEach(b=>b.onclick=()=>openRecModal(state.recs.find(x=>x.id==b.dataset.editRec)));
+    $$('[data-edit-loan]').forEach(b=>b.onclick=()=>openLoanModal(state.recs.find(x=>x.id==b.dataset.editLoan)));
     $$('[data-edit-credit-card]').forEach(b=>b.onclick=()=>openCreditCardModal(state.creditCards.find(x=>x.id==b.dataset.editCreditCard)));
     $$('[data-del-credit-card]').forEach(b=>b.onclick=()=>del('credit_cards.php', b.dataset.delCreditCard));
     $$('[data-card-debt-filter]').forEach(b=>b.onclick=()=>{ state.cardDebtFilter=b.dataset.cardDebtFilter; render(); });
     $$('[data-card-debt-status-filter]').forEach(b=>b.onclick=()=>{ state.cardDebtStatusFilter=b.dataset.cardDebtStatusFilter; render(); });
+    $$('[data-loan-bank-filter]').forEach(b=>b.onclick=()=>{ state.loanBankFilter=b.dataset.loanBankFilter; render(); });
+    $$('[data-loan-status-filter]').forEach(b=>b.onclick=()=>{ state.loanStatusFilter=b.dataset.loanStatusFilter; render(); });
+    $('#recDateFrom')?.addEventListener('change', e=>{ state.recDateFrom=e.target.value; render(); });
+    $('#recDateTo')?.addEventListener('change', e=>{ state.recDateTo=e.target.value; render(); });
+    $('#clearDateFilter')?.addEventListener('click', ()=>{ state.recDateFrom=''; state.recDateTo=''; render(); });
     $$('[data-rec-kind]').forEach(b=>b.onclick=()=>{ state.recurrentKindFilter=b.dataset.recKind; state.recurrentEntityFilter='all'; render(); });
     $('#recurrentEntityFilter')?.addEventListener('change', e=>{ state.recurrentEntityFilter=e.target.value; render(); });
     $$('[data-del-rec]').forEach(b=>b.onclick=()=>del('recurring.php', b.dataset.delRec));
@@ -1051,7 +1289,48 @@
     try{ return await fn(); } finally{ btn.disabled=false; delete btn.dataset.loading; btn.textContent=original; }
   }
   function closeModal(){ $('.fixed.inset-0.grid')?.remove(); }
-  function openModal(type){ if(type==='tx') return openTxModal(); if(type==='card') return openRecModal(null,'creditcard'); if(type==='credit-card') return openCreditCardModal(); if(type==='rec') return openRecModal(); if(type==='cat') return openCatModal(); }
+  function openModal(type){ if(type==='tx') return openTxModal(); if(type==='card') return openRecModal(null,'creditcard'); if(type==='credit-card') return openCreditCardModal(); if(type==='rec') return openRecModal(); if(type==='loan') return openLoanModal(); if(type==='cat') return openCatModal(); }
+
+  /* === Loan Modal === */
+  function openLoanModal(rec=null){
+    const expenses=catsBy('expense');
+    const bankOptions = state.banks.map(b=>`<option value="${b.id}" ${+rec?.banco_id===+b.id?'selected':''}>${esc(b.nombre)}</option>`).join('');
+    const m=modal(`<div class="flex justify-between items-center mb-4"><h3 class="m-0">${rec?'Editar':'Nueva'} deuda bancaria</h3><button class="w-8 h-8 rounded-xl border grid place-items-center" style="border-color:var(--border);background:var(--card)" data-close>×</button></div><form id="loanForm" class="grid gap-3">
+      <div><label>Motivo / Nombre del préstamo</label><input name="nombre" required value="${esc(rec?.nombre||'')}" placeholder="Ej: Crédito Hipotecario"></div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div><label>Banco</label><select name="banco_id"><option value="">Selecciona banco</option>${bankOptions}<option value="__new__">+ Crear nuevo banco</option></select></div>
+        <div id="newBankBoxL" class="hidden"><label>Nombre del nuevo banco</label><input name="nuevo_banco" placeholder="Ej: Scotiabank"></div>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div><label>Monto total prestado</label><input name="monto_total" type="number" step="0.01" min="0.01" required value="${rec?esc(rec.monto_total):''}"></div>
+        <div><label>N° de Cuotas totales</label><input name="cuotas_total" type="number" min="1" required value="${rec?esc(rec.cuotas_total):''}"></div>
+        <div><label>Cuotas ya pagadas</label><input name="cuotas_pagadas" type="number" min="0" value="${rec?esc(rec.cuotas_pagadas):'0'}"></div>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div><label>Cuota mensual (S/)</label><input name="cuota_mensual" type="number" step="0.01" min="0.01" value="${rec?esc(rec.cuota_mensual):''}" placeholder="Auto (Monto/Cuotas)"></div>
+        <div><label>Fecha del 1er pago</label><input name="fecha_inicio" type="date" required value="${esc(rec?.fecha_inicio||today())}"></div>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div><label>Categoría contable</label><select name="categoria">${expenses.map(c=>`<option ${rec?.categoria===c.nombre?'selected':''}>${esc(c.nombre)}</option>`).join('')}</select></div>
+        <div><label>Notas / Tasa</label><input name="notas" value="${esc(rec?.notas||'')}" placeholder="Detalles de interés..."></div>
+      </div>
+      <input type="hidden" name="tipo" value="loan">
+      <button class="h-10 rounded-xl font-bold mt-2" style="background:var(--primary);color:var(--primary-foreground)" type="submit">${rec?'Guardar cambios':'Crear deuda bancaria'}</button></form>`);
+    
+    const form=$('#loanForm',m), bankSel=form.banco_id, newBankBox=$('#newBankBoxL',m);
+    bankSel.onchange=()=>newBankBox.classList.toggle('hidden', bankSel.value!=='__new__');
+    if(rec?.banco_id) bankSel.value=String(rec.banco_id);
+    $('[data-close]',m).onclick=closeModal;
+    form.onsubmit=async(e)=>{
+      e.preventDefault(); const fd=Object.fromEntries(new FormData(form).entries());
+      ['monto_total','cuotas_total','cuotas_pagadas','cuota_mensual'].forEach(k=>{ if(fd[k]!=='') fd[k]=Number(fd[k]); });
+      try{ const btn=e.target.querySelector('button[type=submit]'); await withLoading(btn,async()=>{
+        if(fd.banco_id==='__new__'){ const nb=String(fd.nuevo_banco||'').trim(); if(!nb){toast('Ingresa el nombre del banco.','danger');return;} const created=await api('banks.php',{method:'POST',body:JSON.stringify({nombre:nb})}); fd.banco_id=created.id; } 
+        if(!fd.banco_id){toast('Selecciona un banco.','danger');return;} fd.banco_id=Number(fd.banco_id); delete fd.nuevo_banco;
+        await api(`recurring.php${rec?'?id='+rec.id:''}`,{method:rec?'PUT':'POST',body:JSON.stringify(fd)}); closeModal(); await loadAll(); render(); toast('Deuda bancaria guardada');
+      }); }catch(err){toast(err.message,'danger');}
+    };
+  }
 
   /* === Transaction Modal === */
   function openTxModal(tx=null){
@@ -1105,14 +1384,14 @@
       <div id="bankBox" class="grid grid-cols-1 sm:grid-cols-2 gap-3"><div><label>Banco</label><select name="banco_id"><option value="">Selecciona banco</option>${bankOptions}<option value="__new__">+ Crear nuevo banco</option></select></div><div id="newBankBox" class="hidden"><label>Nuevo banco</label><input name="nuevo_banco" value="" placeholder="Ej: BCP, BBVA"></div></div>
       <div id="creditCardBox" class="grid grid-cols-1 sm:grid-cols-2 gap-3"><div><label>Tarjeta</label><select name="tarjeta_id"><option value="">Selecciona tarjeta</option>${creditCardOptions}</select></div></div>
       <div><label>Nombre</label><input name="nombre" required value="${esc(rec?.nombre||'')}" placeholder="Ej: Préstamo personal"></div>
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3"><div><label>Monto total</label><input name="monto_total" type="number" step="0.01" min="0.01" required value="${rec?esc(rec.monto_total):''}"></div><div><label>Cuotas total</label><input name="cuotas_total" type="number" min="1" required value="${rec?esc(rec.cuotas_total):''}"></div><div><label>Cuotas pagadas</label><input name="cuotas_pagadas" type="number" min="0" value="${rec?esc(rec.cuotas_pagadas):'0'}"></div></div>
+      <div id="cuotasBox" class="grid grid-cols-1 sm:grid-cols-3 gap-3"><div><label>Monto total</label><input name="monto_total" type="number" step="0.01" min="0.01" value="${rec?esc(rec.monto_total):''}"></div><div><label>Cuotas total</label><input name="cuotas_total" type="number" min="1" value="${rec?esc(rec.cuotas_total):''}"></div><div><label>Cuotas pagadas</label><input name="cuotas_pagadas" type="number" min="0" value="${rec?esc(rec.cuotas_pagadas):'0'}"></div></div>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3"><div><label>Cuota mensual</label><input name="cuota_mensual" type="number" step="0.01" min="0.01" value="${rec?esc(rec.cuota_mensual):''}" placeholder="Auto"></div><div><label>Fecha inicio</label><input name="fecha_inicio" type="date" required value="${esc(rec?.fecha_inicio||today())}"></div></div>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3"><div><label>Nombre tarjeta</label><input name="nombre_tarjeta" value="${esc(rec?.nombre_tarjeta||'')}" placeholder="Solo si aplica"></div><div><label>Notas</label><input name="notas" value="${esc(rec?.notas||'')}" placeholder="Opcional"></div></div>
       <button class="h-10 rounded-xl font-bold" style="background:var(--primary);color:var(--primary-foreground)" type="submit">${rec?'Guardar':'Registrar'}</button></form>`);
     const form=$('#recForm',m), tipoSel=form.tipo, bankBox=$('#bankBox',m), bankSel=form.banco_id, newBankBox=$('#newBankBox',m), creditCardBox=$('#creditCardBox',m), cardSel=form.tarjeta_id;
     if(rec?.banco_id) bankSel.value=String(rec.banco_id);
     if(rec?.tarjeta_id) cardSel.value=String(rec.tarjeta_id);
-    function syncBoxes(){ const isLoan=tipoSel.value==='loan'; const isCard=tipoSel.value==='creditcard'; bankBox.classList.toggle('hidden',!isLoan); creditCardBox.classList.toggle('hidden',!isCard); newBankBox.classList.toggle('hidden',!(isLoan&&bankSel.value==='__new__')); }
+    function syncBoxes(){ const isLoan=tipoSel.value==='loan'; const isCard=tipoSel.value==='creditcard'; const isSub=tipoSel.value==='subscription'; bankBox.classList.toggle('hidden',!isLoan); creditCardBox.classList.toggle('hidden',!isCard); newBankBox.classList.toggle('hidden',!(isLoan&&bankSel.value==='__new__')); $('#cuotasBox',m).classList.toggle('hidden',isSub); form.monto_total.required=!isSub; form.cuotas_total.required=!isSub; form.cuota_mensual.required=isSub; form.monto_total.disabled=isSub; form.cuotas_total.disabled=isSub; }
     tipoSel.onchange=syncBoxes; bankSel.onchange=syncBoxes; syncBoxes();
     $('[data-close]',m).onclick=closeModal;
     form.onsubmit=async(e)=>{ e.preventDefault(); const fd=Object.fromEntries(new FormData(form).entries());
@@ -1128,7 +1407,7 @@
   /* === CRUD Actions === */
   async function del(file,id){ if(!await customConfirm({title:'Eliminar registro',message:'¿Estás seguro? Esta acción no se puede deshacer.',confirmText:'Sí, eliminar',danger:true})) return; try{ await api(`${file}?id=${id}`,{method:'DELETE'}); await loadAll(); render(); toast('Eliminado'); }catch(err){toast(err.message,'danger');} }
   async function payRec(id){ if(!await customConfirm({title:'Marcar cuota como pagada',message:'Se registrará un gasto automáticamente. ¿Continuar?',confirmText:'Sí, marcar pagada'})) return; try{ await api(`recurring.php?action=pay&id=${id}`,{method:'POST',body:'{}'}); await loadAll(); render(); toast('Cuota pagada y gasto registrado'); }catch(err){toast(err.message,'danger');} }
-  async function unpayRec(id){ if(!await customConfirm({title:'Desmarcar última cuota',message:'Se desmarcará la última cuota pagada. ¿Continuar?',confirmText:'Sí, desmarcar',danger:true})) return; try{ await api(`recurring.php?action=unpay&id=${id}`,{method:'POST',body:'{}'}); await loadAll(); render(); toast('Última cuota desmarcada'); }catch(err){toast(err.message,'danger');} }
+  async function unpayRec(id){ if(!await customConfirm({title:'Desmarcar última cuota',message:'Se desmarcará la última cuota y se eliminará el gasto generado. ¿Continuar?',confirmText:'Sí, desmarcar',danger:true})) return; try{ await api(`recurring.php?action=unpay&id=${id}`,{method:'POST',body:'{}'}); await loadAll(); render(); toast('Cuota desmarcada y gasto eliminado'); }catch(err){toast(err.message,'danger');} }
 
   boot();
 })();
