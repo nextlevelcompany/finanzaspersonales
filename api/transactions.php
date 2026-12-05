@@ -1,5 +1,5 @@
 <?php
-require_once __DIR__ . '/security.php';
+require_once __DIR__ . '/security.php' ;
 $userId = require_auth();
 require_csrf();
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
